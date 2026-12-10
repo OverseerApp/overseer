@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Overseer.PluginHost</AssemblyName>
+    <RootNamespace>Overseer.PluginHost</RootNamespace>
+    <Description>Out-of-process host that loads a single Overseer plugin and speaks JSON-RPC over a named pipe.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Overseer.PluginHost.Protocol\Overseer.PluginHost.Protocol.csproj" />
+    <PackageReference Include="Overseer.Server.Integration" Version="2.0.0" />
+  </ItemGroup>
+</Project>
