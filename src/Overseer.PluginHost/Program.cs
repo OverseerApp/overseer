@@ -46,10 +46,6 @@ public static class Program
     await using var connection = new JsonRpcConnection(pipe, pipe);
     connection.Start();
 
-    // Announce ourselves with the nonce before doing any work. The server closes the pipe if the
-    // nonce does not match, which is what stops an unrelated local process from registering as a plugin.
-    await connection.NotifyAsync(RpcMethods.Ready, new ReadyNotification(options.PluginId, options.Nonce), lifetime.Token);
-
     var manifest = LoadManifest(options.PluginDirectory);
     var contract = Version.Parse(PluginContract.Version);
     if (!manifest.IsCompatibleWith(contract))
@@ -77,6 +73,11 @@ public static class Program
     var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
     RegisterHandlers(connection, plugin, descriptor, providers, analyzers, shutdown);
+
+    // Announce ourselves with the nonce only once every handler is in place. The server treats the
+    // ready frame as "you may call me now", and it also proves this peer is the one the server is
+    // waiting for - a mismatch closes the pipe before any plugin code would have been reachable.
+    await connection.NotifyAsync(RpcMethods.Ready, new ReadyNotification(options.PluginId, options.Nonce), lifetime.Token);
 
     // Watch the parent so we never outlive the server that launched us.
     _ = MonitorParentAsync(options.ParentProcessId, lifetime, shutdown);

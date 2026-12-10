@@ -325,9 +325,14 @@ public sealed class OutOfProcessPluginRuntime(
 
   async Task RestartAfterCrashAsync()
   {
+    // A failed LoadAsync already parked itself as Faulted; restarting from there would loop forever
+    // because each attempt builds a fresh supervisor and resets the backoff counter.
+    if (State == PluginState.Faulted)
+      return;
+
     try
     {
-      await RestartAsync();
+      await RestartAsync(false);
     }
     catch (Exception ex)
     {

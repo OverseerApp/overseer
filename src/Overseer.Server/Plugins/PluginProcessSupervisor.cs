@@ -37,9 +37,11 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
   int _consecutiveFailures;
   int _restartCount;
   Task? _watchdogTask;
+  CancellationTokenSource? _watchdogCts;
   Task? _acceptTask;
   bool _parked;
   bool _disposed;
+  bool _suppressFault;
 
   public string PluginId { get; } = pluginId;
 
@@ -100,11 +102,13 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
       if (!string.Equals(ready.Nonce, _nonce, StringComparison.Ordinal))
         throw new PluginLoadException(PluginId, "The plugin host failed the connection handshake.");
 
-      _connection.Start();
+      // ReadHandshakeAsync already started the reader; starting it twice would put two readers on the
+      // same stream and desynchronize the framing.
       _connection.TransportFailed += reason => OnConnectionLost($"The plugin connection closed: {reason}");
       _lastHeartbeat = DateTime.UtcNow;
 
-      _watchdogTask = Task.Run(() => WatchdogAsync(_lifetime.Token));
+      _watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+      _watchdogTask = Task.Run(() => WatchdogAsync(_watchdogCts.Token));
       _consecutiveFailures = 0;
 
       Log.Info($"Started plugin host for '{PluginId}' (pid {_process.Id}).");
@@ -148,6 +152,10 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
       return false;
 
     await TearDownAsync();
+
+    // TearDown deliberately silenced fault reporting for the connection it just broke; a fresh
+    // attempt reports faults again.
+    _suppressFault = false;
 
     var delay = Backoff[Math.Min(_consecutiveFailures, Backoff.Length - 1)];
     if (delay > TimeSpan.Zero)
@@ -279,7 +287,7 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
 
   void OnConnectionLost(string reason)
   {
-    if (_disposed)
+    if (_disposed || _suppressFault)
       return;
 
     Log.Warn($"Plugin {PluginId} lost its connection: {reason}");
@@ -288,6 +296,9 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
 
   async Task TearDownAsync()
   {
+    // Tearing down breaks the pipe on purpose, so the reader loop must not report it as a crash.
+    _suppressFault = true;
+
     var connection = Interlocked.Exchange(ref _connection, null);
     if (connection is not null)
     {
@@ -303,6 +314,15 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
 
     var pipe = Interlocked.Exchange(ref _pipe, null);
     pipe?.Dispose();
+
+    // Stop the watchdog for this generation so it cannot report a fault for a connection that was
+    // torn down on purpose.
+    var watchdog = Interlocked.Exchange(ref _watchdogCts, null);
+    if (watchdog is not null)
+    {
+      await watchdog.CancelAsync();
+      watchdog.Dispose();
+    }
 
     var process = Interlocked.Exchange(ref _process, null);
     if (process is not null)

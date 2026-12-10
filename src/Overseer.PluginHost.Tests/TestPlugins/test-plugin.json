@@ -1,0 +1,14 @@
+{
+  "id": "test-plugin",
+  "name": "Test Plugin",
+  "author": "Overseer tests",
+  "description": "A minimal plugin used only by the out-of-process host tests.",
+  "version": "1.0.0",
+  "entry": "TestPlugin.dll",
+  "entryType": "TestPlugin.TestPlugin",
+  "contract": {
+    "min": "2.0.0",
+    "max": "2"
+  },
+  "capabilities": "MachineProvider, FailureDetectionAnalyzer"
+}
