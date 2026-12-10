@@ -18,6 +18,13 @@ public static class PluginsApi
 
     group.MapDelete("/{pluginName}", (string pluginName, IPluginManager pluginManager) => pluginManager.UninstallPlugin(pluginName));
 
+    // Installed plugins report their own runtime state, including why a load failed.
+    group.MapGet("/installed", (IPluginManager pluginManager) => pluginManager.GetInstalledPlugins());
+
+    group.MapPost("/{pluginId}/restart", async (string pluginId, IPluginManager pluginManager) =>
+      await pluginManager.RestartPlugin(pluginId) ? Results.Ok() : Results.NotFound()
+    );
+
     return builder;
   }
 }

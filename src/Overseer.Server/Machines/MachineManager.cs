@@ -1,4 +1,5 @@
-﻿using Overseer.Server.Channels;
+﻿using System.Text.Json;
+using Overseer.Server.Channels;
 using Overseer.Server.Data;
 using Overseer.Server.Integration.Machines;
 using Overseer.Server.Models;
@@ -31,19 +32,20 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
           return m;
 
         var machineMetadata = allMetadata[m.MachineType].ToDictionary(md => md.PropertyName, md => md);
-        m.Properties = m.Properties.ToDictionary(
-          p => p.Key,
-          p =>
+        var masked = new MachinePropertyBag();
+        foreach (var p in m.Properties)
+        {
+          if (machineMetadata.TryGetValue(p.Key, out var metadata) && metadata.IsSensitive)
           {
-            if (machineMetadata.TryGetValue(p.Key, out var metadata) && metadata.IsSensitive)
-            {
-              var value = p.Value?.ToString() ?? string.Empty;
-              return new string('*', value.Length);
-            }
-
-            return p.Value;
+            var value = RawText(p.Value);
+            masked[p.Key] = JsonSerializer.SerializeToElement(new string('*', value.Length));
           }
-        );
+          else
+          {
+            masked[p.Key] = p.Value;
+          }
+        }
+        m.Properties = masked;
 
         return m;
       }),
@@ -73,18 +75,25 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
     var machineMetadata = allMetadata[existingMachine.MachineType!].ToDictionary(md => md.PropertyName, md => md);
 
     // if any of the sensitive properties contains *s then we should keep the existing value instead of updating it with the masked value
-    machine.Properties = machine.Properties.ToDictionary(
-      p => p.Key,
-      p =>
+    var preserved = new MachinePropertyBag();
+    foreach (var p in machine.Properties)
+    {
+      if (
+        machineMetadata.TryGetValue(p.Key, out var metadata)
+        && metadata.IsSensitive
+        && p.Value.ValueKind == JsonValueKind.String
+        && p.Value.GetString()?.All(c => c == '*') == true
+        && existingMachine.Properties.TryGetValue(p.Key, out var existingValue)
+      )
       {
-        if (machineMetadata.TryGetValue(p.Key, out var metadata) && metadata.IsSensitive && p.Value is string strValue && strValue.All(c => c == '*'))
-        {
-          return existingMachine.Properties[p.Key];
-        }
-
-        return p.Value;
+        preserved[p.Key] = existingValue;
       }
-    );
+      else
+      {
+        preserved[p.Key] = p.Value;
+      }
+    }
+    machine.Properties = preserved;
 
     var configuredMachine = await _machineProviderManager.ConfigureMachine(machine);
     _machines.Update(configuredMachine);
@@ -115,6 +124,16 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
   {
     return _machineProviderManager.GetMachineMetadata();
   }
+
+  /// <summary>
+  /// Best-effort display text for a stored property value, used when masking sensitive values.
+  /// </summary>
+  static string RawText(JsonElement value) => value.ValueKind switch
+  {
+    JsonValueKind.String => value.GetString() ?? string.Empty,
+    JsonValueKind.Null or JsonValueKind.Undefined => string.Empty,
+    _ => value.GetRawText(),
+  };
 
   public async Task EnableMonitoring(int machineId)
   {

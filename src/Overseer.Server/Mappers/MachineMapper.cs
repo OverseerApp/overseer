@@ -1,20 +1,25 @@
+using System.Text.Json;
 using LiteDB;
 using Overseer.Server.Integration.Machines;
-using Overseer.Server.Plugins;
 
 namespace Overseer.Server.Mappers;
 
+/// <summary>
+/// LiteDB serialization for <see cref="Machine"/>.
+///
+/// Machines are stored as a flat document plus a JSON property bag. The concrete CLR subtype is not
+/// persisted anymore: machine type is the discriminator and property metadata comes from the plugin,
+/// so a machine saved by one plugin version still loads when the plugin is updated or replaced.
+/// </summary>
 public static class MachineMapper
 {
   public static void Map()
   {
-    BsonMapper.Global.RegisterType(
+    BsonMapper.Global.RegisterType<Machine>(
       serialize: machine =>
       {
-        var type = machine.GetType();
         var doc = new BsonDocument
         {
-          ["_type"] = $"{type.FullName}, {type.Assembly.GetName().Name}",
           ["Name"] = machine.Name,
           ["Disabled"] = machine.Disabled,
           ["WebcamUrl"] = machine.WebcamUrl,
@@ -22,7 +27,7 @@ public static class MachineMapper
           ["Tools"] = new BsonArray(machine.Tools.Select(tool => BsonMapper.Global.Serialize(tool))),
           ["SortIndex"] = machine.SortIndex,
           ["MachineType"] = machine.MachineType,
-          ["Properties"] = new BsonDocument(machine.Properties.ToDictionary(kvp => kvp.Key, kvp => BsonMapper.Global.Serialize(kvp.Value))),
+          ["Properties"] = new BsonDocument(machine.Properties.ToDictionary(kvp => kvp.Key, kvp => (BsonValue)kvp.Value.GetRawText())),
         };
 
         if (machine.Id != 0)
@@ -34,19 +39,11 @@ public static class MachineMapper
       },
       deserialize: doc =>
       {
-        var typeName = doc["_type"].AsString;
-        var type = PluginDiscoveryService.FindTypes(t => $"{t.FullName}, {t.Assembly.GetName().Name}" == typeName).FirstOrDefault();
-        Machine machine;
-        if (type != null)
-        {
-          machine = (Machine)Activator.CreateInstance(type)!;
-        }
-        else
-        {
-          machine = new Machine();
-        }
+        var machine = new Machine();
 
-        machine.Id = doc["_id"].AsInt32;
+        if (doc["_id"].IsInt32)
+          machine.Id = doc["_id"].AsInt32;
+
         machine.Name = doc["Name"].AsString;
         machine.Disabled = doc["Disabled"].AsBoolean;
         machine.WebcamUrl = doc["WebcamUrl"].AsString;
@@ -56,7 +53,26 @@ public static class MachineMapper
         machine.Tools = [.. doc["Tools"].AsArray.Select(toolDoc => BsonMapper.Global.Deserialize<MachineTool>(toolDoc))];
         machine.SortIndex = doc["SortIndex"].AsInt32;
         machine.MachineType = doc["MachineType"].AsString;
-        machine.Properties = doc["Properties"].AsDocument.ToDictionary(kvp => kvp.Key, kvp => BsonMapper.Global.Deserialize<object>(kvp.Value));
+
+        foreach (var kvp in doc["Properties"].AsDocument)
+        {
+          // Values are stored as JSON text. Anything written by the 1.x mapper is a bare BsonValue,
+          // so fall back to re-serializing whatever is there rather than dropping the property.
+          var raw = kvp.Value.IsString ? kvp.Value.AsString : kvp.Value.ToString();
+          if (string.IsNullOrWhiteSpace(raw))
+            continue;
+
+          try
+          {
+            using var parsed = JsonDocument.Parse(raw);
+            machine.Properties[kvp.Key] = parsed.RootElement.Clone();
+          }
+          catch (JsonException)
+          {
+            machine.Properties[kvp.Key] = global::System.Text.Json.JsonSerializer.SerializeToElement(raw);
+          }
+        }
+
         return machine;
       }
     );

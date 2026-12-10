@@ -1,5 +1,4 @@
-﻿using System.Collections.Concurrent;
-using System.Reflection;
+using System.Collections.Concurrent;
 using log4net;
 using Overseer.Server.Integration.Machines;
 using Overseer.Server.Models;
@@ -7,78 +6,42 @@ using Overseer.Server.Plugins;
 
 namespace Overseer.Server.Machines;
 
-public class MachineProviderManager(IServiceProvider serviceProvider, IDictionary<Type, Type> providerTypeMap, IList<Type> configurationProviderTypes)
+/// <summary>
+/// Resolves and caches machine providers through the plugin runtime manager.
+///
+/// Providers are created per machine and cached for as long as that machine is monitored. All plugin
+/// interaction goes through <see cref="PluginRuntimeManager"/>, so this class never touches plugin
+/// types or assemblies directly.
+/// </summary>
+public class MachineProviderManager(PluginRuntimeManager pluginRuntimeManager) : IAsyncDisposable
 {
   static readonly ILog Log = LogManager.GetLogger(typeof(MachineProviderManager));
 
-  static readonly Lazy<IDictionary<string, IEnumerable<MachineMetadata>>> _machineMetadataCache = new(DiscoverMachineMetadata);
+  readonly ConcurrentDictionary<int, IMachineProvider> _providerCache = new();
 
-  static readonly ConcurrentDictionary<int, IMachineProvider> _providerCache = new();
-
-  static readonly ConcurrentDictionary<string, Type> _providerTypeCache = new();
-
-  public IDictionary<string, IEnumerable<MachineMetadata>> GetMachineMetadata()
-  {
-    return _machineMetadataCache.Value.OrderBy(kvp => kvp.Key).ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
-  }
+  public IDictionary<string, IEnumerable<MachineMetadata>> GetMachineMetadata() => pluginRuntimeManager.GetMachineMetadata();
 
   public async Task<Machine> ConfigureMachine(Machine machine)
   {
     if (string.IsNullOrWhiteSpace(machine.MachineType))
       throw new InvalidOperationException("Machine type must be specified");
 
-    var machineType = DiscoverMachineType(machine.MachineType);
-    var configProviderType = configurationProviderTypes.FirstOrDefault(t => t.GetGenericArguments()[0] == machineType);
-
-    if (configProviderType == null)
-      throw new InvalidOperationException($"No configuration provider found for machine type {machineType.Name}");
-
-    var configProviderInstance = serviceProvider.GetService(configProviderType);
-    var task = (Task)configProviderType.GetMethod("Configure")!.Invoke(configProviderInstance, [machine])!;
-    await task.ConfigureAwait(false);
-    var result = task.GetType().GetProperty(nameof(Task<object>.Result))!.GetValue(task);
-    return (Machine)result!;
+    var configProvider = await pluginRuntimeManager.CreateConfigurationProviderAsync(machine.MachineType);
+    return await configProvider.ConfigureAsync(machine);
   }
 
-  public IMachineProvider CreateProvider(Machine machine)
+  public async Task<IMachineProvider?> GetProviderAsync(Machine machine, CancellationToken cancellationToken = default)
   {
     if (string.IsNullOrWhiteSpace(machine.MachineType))
       throw new InvalidOperationException("Machine type must be specified");
 
-    if (_providerTypeCache.TryGetValue(machine.MachineType, out var cachedProviderType))
-    {
-      var cachedProviderInstance = serviceProvider.GetService(cachedProviderType);
-      if (cachedProviderInstance is IMachineProvider cachedProvider)
-        return cachedProvider;
-    }
-
-    var machineType = DiscoverMachineType(machine.MachineType);
-    if (!providerTypeMap.TryGetValue(machineType, out var providerType))
-      throw new InvalidOperationException($"No provider registered for machine type {machine.MachineType}");
-
-    var providerInstance = serviceProvider.GetService(providerType);
-    if (providerInstance is not IMachineProvider provider)
-      throw new InvalidOperationException($"Provider for machine type {machine.MachineType} could not be instantiated");
-
-    _providerTypeCache[machine.MachineType] = providerType;
-    return provider;
-  }
-
-  public IEnumerable<IMachineProvider> GetProviders()
-  {
-    return _providerCache.Values;
-  }
-
-  public IMachineProvider? GetProvider(Machine machine)
-  {
-    if (_providerCache.TryGetValue(machine.Id, out var provider))
-      return provider;
+    if (_providerCache.TryGetValue(machine.Id, out var cached))
+      return cached;
 
     try
     {
-      provider = CreateProvider(machine);
-      _providerCache[machine.Id] = provider;
-      return provider;
+      var provider = await pluginRuntimeManager.CreateProviderAsync(machine, cancellationToken);
+      return _providerCache.GetOrAdd(machine.Id, provider);
     }
     catch (Exception ex)
     {
@@ -87,61 +50,44 @@ public class MachineProviderManager(IServiceProvider serviceProvider, IDictionar
     }
   }
 
+  public IEnumerable<IMachineProvider> GetProviders() => _providerCache.Values;
+
   public void RemoveProvider(int machineId)
   {
-    if (_providerCache.TryRemove(machineId, out var provider))
+    if (!_providerCache.TryRemove(machineId, out var provider))
+      return;
+
+    _ = StopQuietlyAsync(provider, machineId);
+  }
+
+  async Task StopQuietlyAsync(IMachineProvider provider, int machineId)
+  {
+    try
     {
-      provider.Stop();
+      await provider.StopAsync();
+      await provider.DisposeAsync();
+    }
+    catch (Exception ex)
+    {
+      Log.Warn($"Error stopping provider for machine {machineId}: {ex.Message}");
     }
   }
 
-  private static Type DiscoverMachineType(string machineTypeName)
+  public async ValueTask DisposeAsync()
   {
-    var machineType = PluginDiscoveryService
-      .FindTypes(t =>
+    foreach (var provider in _providerCache.Values)
+    {
+      try
       {
-        if (!t.IsClass || t.IsAbstract)
-          return false;
-
-        var attr = t.GetCustomAttribute<MachineTypeAttribute>();
-        if (attr == null)
-          return false;
-
-        return attr.Name == machineTypeName;
-      })
-      .FirstOrDefault();
-
-    if (machineType == null)
-      throw new InvalidOperationException($"Machine type couldn't be found for machine type {machineTypeName}");
-
-    return machineType;
-  }
-
-  private static Dictionary<string, IEnumerable<MachineMetadata>> DiscoverMachineMetadata()
-  {
-    var result = new Dictionary<string, IEnumerable<MachineMetadata>>();
-
-    var machineTypes = PluginDiscoveryService.FindTypes(t => t.IsClass && !t.IsAbstract && t.GetCustomAttribute<MachineTypeAttribute>() != null);
-    foreach (var type in machineTypes)
-    {
-      var machineTypeAttr = type.GetCustomAttribute<MachineTypeAttribute>()!;
-      var metadata = type.GetProperties()
-        .Select(p => new { Property = p, Attribute = p.GetCustomAttribute<MachinePropertyAttribute>() })
-        .Where(x => x.Attribute != null)
-        .Select(x => new MachineMetadata
-        {
-          PropertyName = x.Property.Name,
-          DisplayName = x.Attribute!.DisplayName,
-          DisplayType = x.Attribute.DisplayType,
-          Description = x.Attribute.Description,
-          IsRequired = x.Attribute.IsRequired,
-          IsSensitive = x.Attribute.IsSensitive,
-          IsIgnored = x.Attribute.IsIgnored,
-        });
-
-      result[machineTypeAttr.Name] = [.. metadata];
+        await provider.StopAsync();
+        await provider.DisposeAsync();
+      }
+      catch (Exception ex)
+      {
+        Log.Warn($"Error stopping provider during shutdown: {ex.Message}");
+      }
     }
 
-    return result;
+    _providerCache.Clear();
   }
 }

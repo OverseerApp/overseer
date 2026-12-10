@@ -122,7 +122,5 @@ if (!isDev)
   });
 }
 
-var monitoringService = app.Services.GetRequiredService<IMonitoringService>();
-monitoringService.StartMonitoring();
-
+// Monitoring is started by PluginInitializationService once plugins are loaded.
 app.Run(url);

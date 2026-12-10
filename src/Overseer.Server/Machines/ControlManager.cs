@@ -1,27 +1,18 @@
-﻿using Overseer.Server.Integration.Machines;
+using Overseer.Server.Integration.Machines;
 
 namespace Overseer.Server.Machines;
 
 public class ControlManager(IMachineManager machineManager, MachineProviderManager machineProviderManager) : IControlManager
 {
-  public Task Pause(int machineId)
-  {
-    return Execute(machineId, provider => provider.PauseJob());
-  }
+  public Task Pause(int machineId) => Execute(machineId, static p => p.PauseJobAsync());
 
-  public Task Resume(int machineId)
-  {
-    return Execute(machineId, provider => provider.ResumeJob());
-  }
+  public Task Resume(int machineId) => Execute(machineId, static p => p.ResumeJobAsync());
 
-  public Task Cancel(int machineId)
-  {
-    return Execute(machineId, provider => provider.CancelJob());
-  }
+  public Task Cancel(int machineId) => Execute(machineId, static p => p.CancelJobAsync());
 
-  private async Task Execute(int machineId, Func<IMachineProvider, Task> action)
+  async Task Execute(int machineId, Func<IMachineProvider, ValueTask> action)
   {
-    var provider = machineProviderManager.GetProvider(machineManager.GetMachine(machineId));
+    var provider = await machineProviderManager.GetProviderAsync(machineManager.GetMachine(machineId));
     if (provider != null)
     {
       await action(provider);

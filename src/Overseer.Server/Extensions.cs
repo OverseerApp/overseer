@@ -58,15 +58,24 @@ public static class Extensions
   {
     services.AddHttpClient();
     services.AddSingleton(context);
+
+    // Plugin plumbing. The runtime manager owns every loaded plugin and is the only seam the rest of
+    // the server uses to reach plugin code.
+    services.AddSingleton<PluginPathResolver>();
+    services.AddSingleton<IPluginHttpClientProvider, PluginHttpClientProvider>();
+    services.AddSingleton<IPluginContextProvider, PluginContextProvider>();
+    services.AddSingleton(sp => new PluginRuntimeManager(sp.GetRequiredService<PluginPathResolver>(), sp.GetRequiredService<IPluginContextProvider>()));
+    services.AddSingleton<MachineProviderManager>();
+
     services.AddSingleton<Func<Machine, MachineJob, JobSentinel>>(provider =>
       (machine, job) =>
       {
-        // This will need to change because it could be possible that the user has multiple failure detection analyzer
-        // plugins installed, if that is the case, then we  need to create multiple sentinels per job.
-        var failureDetectionAnalyzer = provider.GetRequiredService<IFailureDetectionAnalyzer>();
+        // A job could in theory be watched by several analyzer plugins; for now the first one wins,
+        // matching the previous single-analyzer behaviour.
+        var pluginRuntimeManager = provider.GetRequiredService<PluginRuntimeManager>();
         var jobFailureChannel = provider.GetRequiredService<IJobFailureChannel>();
         var configurationManager = provider.GetRequiredService<Settings.IConfigurationManager>();
-        return new JobSentinel(machine, job, failureDetectionAnalyzer, configurationManager, jobFailureChannel);
+        return new JobSentinel(machine, job, ct => pluginRuntimeManager.CreateFailureDetectionAnalyzerAsync(ct), configurationManager, jobFailureChannel);
       }
     );
     services.AddTransient<IAuthenticationManager, Users.AuthenticationManager>();
@@ -96,24 +105,9 @@ public static class Extensions
     services.AddHostedService<JobSentinelService>();
     services.AddHostedService<JobFailureService>();
 
-    var pluginConfigurations = PluginDiscoveryService.DiscoverPlugins().ToList();
-    foreach (var pluginConfiguration in pluginConfigurations)
-    {
-      pluginConfiguration.ConfigureServices(services);
-    }
-
-    // Discover any IMachineProvider<> registrations from plugins and map them by the machine type they provide.
-    // I might need to wrap this in something, but for now just register the dictionary directly.
-    var machineProviderMap = services
-      .Where(d => d.ServiceType.IsGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(IMachineProvider<>))
-      .ToDictionary(d => d.ServiceType.GetGenericArguments()[0], d => d.ServiceType);
-
-    var machineConfigProviders = services
-      .Where(d => d.ServiceType.IsGenericType && d.ServiceType.GetGenericTypeDefinition() == typeof(IMachineConfigurationProvider<>))
-      .Select(d => d.ServiceType)
-      .ToList();
-
-    services.AddSingleton((provider) => new MachineProviderManager(provider, machineProviderMap, machineConfigProviders));
+    // Plugins are discovered and loaded at startup by PluginInitializationService, so a plugin that
+    // fails to load cannot prevent the server from starting.
+    services.AddHostedService<PluginInitializationService>();
 
     return services;
   }

@@ -7,5 +7,6 @@ public interface IPluginManager
   Task<IEnumerable<PluginRegistryItem>> GetRegistryItems();
   IEnumerable<PluginRegistryItem> GetInstalledPlugins();
   Task<bool> InstallPlugin(PluginRegistryItem item);
-  bool UninstallPlugin(string pluginName);
+  Task<bool> UninstallPlugin(string pluginName);
+  Task<bool> RestartPlugin(string pluginId);
 }
