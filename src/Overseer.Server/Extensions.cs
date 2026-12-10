@@ -64,7 +64,9 @@ public static class Extensions
     services.AddSingleton<PluginPathResolver>();
     services.AddSingleton<IPluginHttpClientProvider, PluginHttpClientProvider>();
     services.AddSingleton<IPluginContextProvider, PluginContextProvider>();
-    services.AddSingleton(sp => new PluginRuntimeManager(sp.GetRequiredService<PluginPathResolver>(), sp.GetRequiredService<IPluginContextProvider>()));
+    services.AddSingleton<ICertificateExceptionNotifier, CertificateExceptionNotifier>();
+    services.AddSingleton<IPluginRuntimeFactory, OutOfProcessPluginRuntimeFactory>();
+    services.AddSingleton(sp => new PluginRuntimeManager(sp.GetRequiredService<PluginPathResolver>(), sp.GetRequiredService<IPluginRuntimeFactory>()));
     services.AddSingleton<MachineProviderManager>();
 
     services.AddSingleton<Func<Machine, MachineJob, JobSentinel>>(provider =>

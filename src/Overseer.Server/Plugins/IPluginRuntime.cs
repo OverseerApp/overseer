@@ -42,4 +42,15 @@ public interface IPluginRuntime : IAsyncDisposable
   Task<IMachineConfigurationProvider?> CreateConfigurationProviderAsync(string machineType, CancellationToken cancellationToken = default);
 
   Task<IFailureDetectionAnalyzer?> CreateFailureDetectionAnalyzerAsync(CancellationToken cancellationToken = default);
+
+  /// <summary>
+  /// Liveness detail for the UI: whether the plugin's process is alive, restarting, or parked after
+  /// repeated crashes. In-process plugins report only their state.
+  /// </summary>
+  PluginHealth GetHealth() => new(State, StatusMessage, false, 0);
 }
+
+/// <summary>
+/// Snapshot of a plugin's runtime health, surfaced by <c>GET /api/plugins/{id}/health</c>.
+/// </summary>
+public sealed record PluginHealth(PluginState State, string? StatusMessage, bool IsParked, int RestartCount);

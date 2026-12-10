@@ -14,7 +14,7 @@ namespace Overseer.Server.Plugins;
 /// machine-type-to-plugin map current, and hand out providers. Nothing above this interface touches
 /// plugin assemblies or plugin types.
 /// </summary>
-public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginContextProvider contextProvider) : IAsyncDisposable
+public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginRuntimeFactory runtimeFactory) : IAsyncDisposable
 {
   static readonly ILog Log = LogManager.GetLogger(typeof(PluginRuntimeManager));
 
@@ -193,7 +193,7 @@ public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginContex
 
   public bool ProvidesMachineType(string machineType) => _machineTypeIndex.ContainsKey(machineType);
 
-  IPluginRuntime CreateRuntime(string directory) => new InProcessPluginRuntime(directory, contextProvider);
+  IPluginRuntime CreateRuntime(string directory) => runtimeFactory.Create(directory);
 
   void RebuildMachineTypeIndex()
   {

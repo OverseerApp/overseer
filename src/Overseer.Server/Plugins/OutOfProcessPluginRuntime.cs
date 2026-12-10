@@ -1,0 +1,419 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using log4net;
+using Overseer.PluginHost.Protocol;
+using Overseer.Server.Integration;
+using Overseer.Server.Integration.Automation;
+using Overseer.Server.Integration.Machines;
+
+namespace Overseer.Server.Plugins;
+
+/// <summary>
+/// Runs a plugin inside its own <c>Overseer.PluginHost</c> process and talks to it over a named pipe.
+///
+/// This is the runtime that gives a plugin its crash isolation: a stack overflow, an OOM, or a native
+/// access violation inside Emgu.CV takes down only this process, and the supervisor restarts it.
+/// </summary>
+public sealed class OutOfProcessPluginRuntime(
+  string pluginDirectory,
+  IPluginSettingsStore settingsStore,
+  ICertificateExceptionNotifier certificateNotifier
+) : IPluginRuntime
+{
+  static readonly ILog Log = LogManager.GetLogger(typeof(OutOfProcessPluginRuntime));
+
+  static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
+
+  readonly ConcurrentDictionary<string, RemoteMachineProvider> _providers = [];
+  readonly SemaphoreSlim _gate = new(1, 1);
+  PluginProcessSupervisor? _supervisor;
+  IReadOnlyList<MachineTypeDescriptor> _machineTypes = [];
+  PluginCapabilities _capabilities;
+  int _idCounter;
+
+  public PluginManifest Manifest { get; private set; } = null!;
+
+  public PluginState State { get; private set; } = PluginState.NotLoaded;
+
+  public string? StatusMessage { get; private set; }
+
+  public async Task LoadAsync(CancellationToken cancellationToken = default)
+  {
+    await _gate.WaitAsync(cancellationToken);
+    try
+    {
+      if (State == PluginState.Running)
+        return;
+
+      var manifest = PluginManifestReader.TryRead(pluginDirectory);
+      if (manifest is null)
+      {
+        State = PluginState.Incompatible;
+        StatusMessage = "No readable plugin.json manifest found.";
+        throw new PluginLoadException(Path.GetFileName(pluginDirectory), StatusMessage);
+      }
+
+      Manifest = manifest;
+
+      var errors = PluginManifestReader.Validate(manifest, pluginDirectory);
+      if (errors.Count > 0)
+      {
+        State = PluginState.Incompatible;
+        StatusMessage = string.Join(" ", errors);
+        throw new PluginLoadException(manifest.Id, StatusMessage);
+      }
+
+      _supervisor = new PluginProcessSupervisor(manifest.Id, pluginDirectory, StartupTimeout);
+      _supervisor.ConnectionLost += OnConnectionLost;
+
+      try
+      {
+        var connection = await _supervisor.StartAsync(cancellationToken);
+        connection.SetNotificationHandler(message => HandleNotificationAsync(message));
+        connection.RegisterHandler(RpcMethods.GetSettings, HandleGetSettingsAsync);
+        connection.RegisterHandler(RpcMethods.SetSettings, HandleSetSettingsAsync);
+        connection.RegisterHandler(RpcMethods.RemoveSettings, HandleRemoveSettingsAsync);
+        connection.RegisterHandler(RpcMethods.CertificateException, HandleCertificateExceptionAsync);
+
+        var response = await connection.InvokeAsync(
+          RpcMethods.Initialize,
+          new InitializeRequest(
+            manifest.Id,
+            PluginContract.Version,
+            manifest.Capabilities,
+            // The host reads and writes settings through the server, so the directory is only a hint.
+            null
+          ),
+          cancellationToken
+        );
+
+        var initialized = response.Deserialize<InitializeResponse>(RpcJson.Options)
+          ?? throw new PluginLoadException(manifest.Id, "The plugin host returned no initialization data.");
+
+        _machineTypes = initialized.MachineTypes;
+        _capabilities = initialized.Capabilities;
+
+        State = PluginState.Running;
+        StatusMessage = null;
+        Log.Info($"Loaded plugin {manifest.Id} v{manifest.Version} out of process ({_capabilities}).");
+      }
+      catch (Exception ex)
+      {
+        State = PluginState.Faulted;
+        StatusMessage = ex.Message;
+        Log.Error($"Failed to load plugin {manifest.Id} out of process", ex);
+        await UnloadCoreAsync();
+        throw;
+      }
+    }
+    finally
+    {
+      _gate.Release();
+    }
+  }
+
+  public async Task UnloadAsync(CancellationToken cancellationToken = default)
+  {
+    await _gate.WaitAsync(cancellationToken);
+    try
+    {
+      await UnloadCoreAsync();
+      State = PluginState.NotLoaded;
+      StatusMessage = null;
+    }
+    finally
+    {
+      _gate.Release();
+    }
+  }
+
+  public IReadOnlyList<MachineTypeDescriptor> GetMachineTypes()
+  {
+    if (State != PluginState.Running)
+      throw new PluginLoadException(Manifest?.Id ?? "plugin", "Plugin is not loaded.");
+
+    return _machineTypes;
+  }
+
+  public async Task<IMachineProvider> CreateProviderAsync(string machineType, Machine machine, CancellationToken cancellationToken = default)
+  {
+    var connection = RequireConnection();
+
+    var providerId = NextId("provider");
+    var provider = new RemoteMachineProvider(providerId, machineType, connection, NotifyAlive);
+    _providers[providerId] = provider;
+
+    // Fail fast if the plugin cannot serve this machine type; StartAsync does the real work later.
+    if (!_machineTypes.Any(t => string.Equals(t.Name, machineType, StringComparison.OrdinalIgnoreCase)))
+    {
+      _providers.TryRemove(providerId, out _);
+      throw new PluginLoadException(Manifest.Id, $"Plugin does not provide a provider for machine type '{machineType}'.");
+    }
+
+    return provider;
+  }
+
+  public Task<IMachineConfigurationProvider?> CreateConfigurationProviderAsync(string machineType, CancellationToken cancellationToken = default)
+  {
+    var connection = RequireConnection();
+
+    if (!_machineTypes.Any(t => string.Equals(t.Name, machineType, StringComparison.OrdinalIgnoreCase)))
+      return Task.FromResult<IMachineConfigurationProvider?>(null);
+
+    return Task.FromResult<IMachineConfigurationProvider?>(
+      new RemoteMachineConfigurationProvider(machineType, connection, NotifyAlive)
+    );
+  }
+
+  public Task<IFailureDetectionAnalyzer?> CreateFailureDetectionAnalyzerAsync(CancellationToken cancellationToken = default)
+  {
+    var connection = RequireConnection();
+
+    if (!_capabilities.HasFlag(PluginCapabilities.FailureDetectionAnalyzer))
+      return Task.FromResult<IFailureDetectionAnalyzer?>(null);
+
+    return Task.FromResult<IFailureDetectionAnalyzer?>(
+      new RemoteFailureDetectionAnalyzer(NextId("analyzer"), connection, NotifyAlive)
+    );
+  }
+
+  public PluginHealth GetHealth() =>
+    new(State, StatusMessage, _supervisor?.IsParked ?? false, _supervisor?.RestartCount ?? 0);
+
+  /// <summary>
+  /// Restarts the plugin process after a crash and re-establishes the connection.
+  /// </summary>
+  public Task<bool> RestartAsync(CancellationToken cancellationToken = default) => RestartAsync(false, cancellationToken);
+
+  /// <param name="manual">
+  /// True when a person asked for the restart. Manual restarts clear the backoff so a parked plugin
+  /// gets another chance; crash-driven restarts keep escalating until the plugin is parked.
+  /// </param>
+  public async Task<bool> RestartAsync(bool manual, CancellationToken cancellationToken = default)
+  {
+    await _gate.WaitAsync(cancellationToken);
+    try
+    {
+      if (_supervisor is null)
+      {
+        _supervisor = new PluginProcessSupervisor(Manifest.Id, pluginDirectory, StartupTimeout);
+        _supervisor.ConnectionLost += OnConnectionLost;
+      }
+
+      if (manual)
+        _supervisor.ResetBackoff();
+
+      if (!await _supervisor.RestartAsync(cancellationToken))
+      {
+        State = PluginState.Faulted;
+        StatusMessage = "The plugin keeps crashing and has been parked. Restart it manually.";
+        return false;
+      }
+
+      var connection = await _supervisor.StartAsync(cancellationToken);
+      connection.SetNotificationHandler(message => HandleNotificationAsync(message));
+      connection.RegisterHandler(RpcMethods.GetSettings, HandleGetSettingsAsync);
+      connection.RegisterHandler(RpcMethods.SetSettings, HandleSetSettingsAsync);
+      connection.RegisterHandler(RpcMethods.RemoveSettings, HandleRemoveSettingsAsync);
+      connection.RegisterHandler(RpcMethods.CertificateException, HandleCertificateExceptionAsync);
+
+      var response = await connection.InvokeAsync(
+        RpcMethods.Initialize,
+        new InitializeRequest(Manifest.Id, PluginContract.Version, Manifest.Capabilities, null),
+        cancellationToken
+      );
+
+      var initialized = response.Deserialize<InitializeResponse>(RpcJson.Options)!;
+      _machineTypes = initialized.MachineTypes;
+      _capabilities = initialized.Capabilities;
+
+      State = PluginState.Running;
+      StatusMessage = null;
+      Log.Info($"Restarted plugin {Manifest.Id} (attempt {_supervisor.RestartCount}).");
+      return true;
+    }
+    finally
+    {
+      _gate.Release();
+    }
+  }
+
+  async Task HandleNotificationAsync(JsonRpcMessage message)
+  {
+    switch (message.Method)
+    {
+      case RpcMethods.Heartbeat:
+        _supervisor?.RecordHeartbeat();
+        break;
+
+      case RpcMethods.StatusUpdated:
+        await HandleStatusAsync(message);
+        _supervisor?.RecordHeartbeat();
+        break;
+
+      case RpcMethods.Log:
+        HandleLog(message);
+        break;
+
+      case RpcMethods.ProviderFaulted:
+        if (message.Params?.Deserialize<ProviderFaultedNotification>(RpcJson.Options) is { } faulted)
+        {
+          Log.Error($"Plugin {Manifest?.Id} reported a provider fault: {faulted.Message}");
+          if (_providers.TryGetValue(faulted.ProviderId, out var provider))
+            _providers.TryRemove(faulted.ProviderId, out _);
+        }
+
+        break;
+    }
+  }
+
+  async Task HandleStatusAsync(JsonRpcMessage message)
+  {
+    var notification = message.Params?.Deserialize<StatusUpdatedNotification>(RpcJson.Options);
+    if (notification is null)
+      return;
+
+    // A provider started through the runtime is identified by its provider id. A sink a plugin made
+    // from the context only knows the machine, so fall back to matching on that.
+    var provider =
+      _providers.GetValueOrDefault(notification.ProviderId)
+      ?? _providers.Values.FirstOrDefault(p => p.MachineId == notification.Status.MachineId);
+
+    if (provider is null)
+      return;
+
+    try
+    {
+      await provider.PublishAsync(notification.Status);
+    }
+    catch (Exception ex)
+    {
+      Log.Warn($"Failed to deliver a status update from {Manifest?.Id}: {ex.Message}");
+    }
+  }
+
+  void HandleLog(JsonRpcMessage message)
+  {
+    var entry = message.Params?.Deserialize<LogNotification>(RpcJson.Options);
+    if (entry is null)
+      return;
+
+    var text = $"[{Manifest?.Id}] {entry.Message}";
+    switch (entry.Level)
+    {
+      case "debug":
+        Log.Debug(text);
+        break;
+      case "warn":
+        Log.Warn(text);
+        break;
+      case "error":
+        Log.Error(text, entry.Exception is null ? null : new PluginLogException(entry.Exception));
+        break;
+      default:
+        Log.Info(text);
+        break;
+    }
+  }
+
+  void OnConnectionLost(string reason)
+  {
+    State = PluginState.Degraded;
+    StatusMessage = reason;
+    _ = RestartAfterCrashAsync();
+  }
+
+  async Task RestartAfterCrashAsync()
+  {
+    try
+    {
+      await RestartAsync();
+    }
+    catch (Exception ex)
+    {
+      State = PluginState.Faulted;
+      StatusMessage = ex.Message;
+      Log.Error($"Could not restart plugin {Manifest?.Id} after it crashed", ex);
+    }
+  }
+
+  async Task UnloadCoreAsync()
+  {
+    foreach (var provider in _providers.Values)
+      await provider.DisposeAsync();
+
+    _providers.Clear();
+
+    if (_supervisor is not null)
+    {
+      await _supervisor.DisposeAsync();
+      _supervisor = null;
+    }
+  }
+
+  JsonRpcConnection RequireConnection()
+  {
+    var connection = _supervisor?.Connection;
+    if (connection is null || State is not (PluginState.Running or PluginState.Degraded))
+      throw new PluginLoadException(Manifest?.Id ?? "plugin", "Plugin is not loaded.");
+
+    return connection;
+  }
+
+  void NotifyAlive() => _supervisor?.RecordHeartbeat();
+
+  string NextId(string prefix) => $"{prefix}-{Interlocked.Increment(ref _idCounter)}";
+
+  async Task<object?> HandleGetSettingsAsync(JsonRpcMessage message)
+  {
+    var request = message.Params?.Deserialize<GetSettingsRequest>(RpcJson.Options);
+    if (request is null)
+      return new SettingsResponse(null);
+
+    var value = await settingsStore.GetAsync(request.Key, (JsonElement?)null);
+    return new SettingsResponse(value);
+  }
+
+  async Task<object?> HandleSetSettingsAsync(JsonRpcMessage message)
+  {
+    var request = message.Params?.Deserialize<SetSettingsRequest>(RpcJson.Options);
+    if (request is not null)
+      await settingsStore.SetAsync(request.Key, request.Value);
+
+    return null;
+  }
+
+  async Task<object?> HandleRemoveSettingsAsync(JsonRpcMessage message)
+  {
+    var request = message.Params?.Deserialize<RemoveSettingsRequest>(RpcJson.Options);
+    if (request is not null)
+      await settingsStore.RemoveAsync(request.Key);
+
+    return null;
+  }
+
+  Task<object?> HandleCertificateExceptionAsync(JsonRpcMessage message)
+  {
+    var details = message.Params?.Deserialize<CertificateExceptionNotification>(RpcJson.Options);
+    if (details is null)
+      return Task.FromResult<object?>(false);
+
+    return Task.FromResult<object?>(certificateNotifier.IsExcluded(details.Thumbprint));
+  }
+
+  public async ValueTask DisposeAsync() => await UnloadAsync();
+
+  /// <summary>
+  /// Wraps a serialized exception from a plugin so it lands in the server log with its text intact.
+  /// </summary>
+  sealed class PluginLogException(string text) : Exception(text);
+}
+
+/// <summary>
+/// The server's view of which certificates the user has already accepted. The plugin host asks this
+/// before trusting a self-signed certificate so the policy stays in one place.
+/// </summary>
+public interface ICertificateExceptionNotifier
+{
+  bool IsExcluded(string thumbprint);
+}

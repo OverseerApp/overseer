@@ -139,7 +139,7 @@ public sealed class InProcessPluginRuntime(string pluginDirectory, IPluginContex
     Task.FromResult<IMachineConfigurationProvider?>(Require().CreateConfigurationProvider(machineType));
 
   public Task<IFailureDetectionAnalyzer?> CreateFailureDetectionAnalyzerAsync(CancellationToken cancellationToken = default) =>
-    Task.FromResult<IFailureDetectionAnalyzer?>(null);
+    Task.FromResult(Require().CreateFailureDetectionAnalyzer());
 
   IOverseerPlugin Require()
   {

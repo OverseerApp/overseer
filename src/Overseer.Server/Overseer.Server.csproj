@@ -20,4 +20,7 @@
     <PackageReference Include="LiteDB" Version="5.0.21" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Overseer.PluginHost.Protocol\Overseer.PluginHost.Protocol.csproj" />
+  </ItemGroup>
 </Project>

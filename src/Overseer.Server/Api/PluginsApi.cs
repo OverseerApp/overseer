@@ -25,6 +25,14 @@ public static class PluginsApi
       await pluginManager.RestartPlugin(pluginId) ? Results.Ok() : Results.NotFound()
     );
 
+    // Health is separate from /installed because the UI polls it on its own cadence: an out of
+    // process plugin can be Running, Degraded (crashed, restarting) or parked after repeated crashes.
+    group.MapGet("/{pluginId}/health", (string pluginId, PluginRuntimeManager runtimeManager) =>
+    {
+      var runtime = runtimeManager.Find(pluginId);
+      return runtime is null ? Results.NotFound() : Results.Ok(runtime.GetHealth());
+    });
+
     return builder;
   }
 }
