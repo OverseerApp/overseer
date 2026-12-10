@@ -107,7 +107,11 @@ app.MapOverseerApi();
 app.MapHub<StatusHub>("/push/status").RequireAuthorization();
 app.MapHub<NotificationHub>("/push/notifications").RequireAuthorization();
 
+// ASPNETCORE_URLS wins when it is set (that is how the container chooses its port); otherwise the
+// configured local port is used.
 var url = $"http://*:{settings.LocalPort}";
+var bindExplicitly = string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS"));
+
 if (!isDev)
 {
   app.UseStaticFiles(new StaticFileOptions { FileProvider = new PhysicalFileProvider(Path.Combine(app.Environment.ContentRootPath, "browser")) });
@@ -123,4 +127,7 @@ if (!isDev)
 }
 
 // Monitoring is started by PluginInitializationService once plugins are loaded.
-app.Run(url);
+if (bindExplicitly)
+  await app.RunAsync(url);
+else
+  await app.RunAsync();

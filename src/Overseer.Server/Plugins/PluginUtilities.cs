@@ -11,6 +11,12 @@ public static class PluginUtilities
 
   public static string GetPluginsPath()
   {
+    // In a container the install directory sits next to read-only assemblies, so the plugins
+    // directory is pointed at the persistent volume instead.
+    var configured = Environment.GetEnvironmentVariable("OVERSEER_PLUGINS_PATH");
+    if (!string.IsNullOrWhiteSpace(configured))
+      return configured;
+
     var executingAssembly = Assembly.GetExecutingAssembly();
     var basePath = Path.GetDirectoryName(executingAssembly.Location);
     if (basePath == null)

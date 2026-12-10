@@ -1,8 +1,11 @@
-# Overseer Docker Image with Systemd Support
-# This image supports auto-updates similar to native Linux installations
-# Multi-stage build for optimized image size
+# Overseer Docker image.
+#
+# This image is the supported way to run Overseer. Everything runs in this one
+# container: the server serves the client and the API directly on port 9000, and
+# spawns one child process per installed plugin inside the same container. There
+# is no systemd and no nginx here - the reverse-proxy and service-manager
+# complexity that the direct-install script needed is deliberately gone.
 
-# Accept version as build argument (defaults to dev version for local builds)
 ARG VERSION=2.0.0-dev
 
 # Build stage for Angular client
@@ -10,72 +13,54 @@ FROM node:20-alpine AS client-build
 ARG VERSION=2.0.0-dev
 WORKDIR /src/client
 COPY src/Overseer.Client/package*.json ./
-RUN npm ci --legacy-peer-deps 
+RUN npm ci --legacy-peer-deps
 COPY src/Overseer.Client/ ./
-RUN npm version ${VERSION} --no-git-tag-version 
+RUN npm version ${VERSION} --no-git-tag-version
 RUN npm run build
 
-# Build stage for .NET server
+# Build stage for the .NET server and the plugin host.
+#
+# Both are published into the same folder so the host executable sits next to the
+# server assembly, which is where PluginProcessSupervisor looks for it.
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS server-build
 ARG VERSION=2.0.0-dev
 WORKDIR /src
-COPY src/Overseer.Server/*.csproj ./Overseer.Server/
-WORKDIR /src/Overseer.Server
-RUN dotnet restore Overseer.Server.csproj
-WORKDIR /src
-COPY src/Overseer.Server/ ./Overseer.Server/ 
-WORKDIR /src/Overseer.Server
-RUN dotnet build Overseer.Server.csproj -c Release -o /app/publish --no-restore /p:Version=${VERSION}
 
-# Final runtime image with systemd support
+# Restore first so layer caching survives source-only changes.
+COPY src/Overseer.PluginHost.Protocol/*.csproj ./Overseer.PluginHost.Protocol/
+COPY src/Overseer.PluginHost/*.csproj ./Overseer.PluginHost/
+COPY src/Overseer.Server/*.csproj ./Overseer.Server/
+RUN dotnet restore Overseer.Server/Overseer.Server.csproj \
+  && dotnet restore Overseer.PluginHost/Overseer.PluginHost.csproj
+
+COPY src/ ./
+RUN dotnet publish Overseer.Server/Overseer.Server.csproj -c Release -o /app/publish --no-restore /p:Version=${VERSION} \
+  && dotnet publish Overseer.PluginHost/Overseer.PluginHost.csproj -c Release -o /app/publish --no-restore /p:Version=${VERSION}
+
+# Runtime image.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 
-# Set up application directory structure (matching manual installation)
-# Manual install uses ${PWD} as base, we use /opt as the equivalent
-WORKDIR /opt
+# Everything the app persists lives under /data: the LiteDB database (resolved
+# relative to the process's home directory) plus the plugin install and data
+# directories, which would otherwise sit next to the read-only assemblies.
+# The port comes from the app's own settings (default 9000), so it is not pinned here.
+ENV HOME=/data \
+    OVERSEER_PLUGINS_PATH=/data/Plugins \
+    ASPNETCORE_ENVIRONMENT=Production \
+    DOTNET_PRINT_TELEMETRY_MESSAGE=false
 
-# Define paths matching manual install defaults
-ENV DOTNET_PATH=/opt/.dotnet
-ENV DOTNET_EXEC_PATH=/opt/.dotnet/dotnet
-ENV OVERSEER_DIR=/opt/overseer
+WORKDIR /app
+COPY --from=server-build /app/publish ./
+COPY --from=client-build /src/client/dist/overseer.client ./browser
 
-# Create directories matching manual install structure
-RUN mkdir -p ${OVERSEER_DIR} ${DOTNET_PATH}
+RUN mkdir -p /data /data/Plugins
 
-# Copy published .NET application
-COPY --from=server-build /app/publish ${OVERSEER_DIR}/
+VOLUME ["/data"]
+EXPOSE 9000
 
-# Copy Angular build output to the application directory
-COPY --from=client-build /src/client/dist/overseer.client ${OVERSEER_DIR}/
-
-# Copy the setup script and use it to create config files
-# Convert Windows line endings to Unix format during copy
-COPY scripts/overseer.sh ./overseer/overseer.sh
-RUN sed -i 's/\r$//' ./overseer/overseer.sh && chmod +x ./overseer/overseer.sh
-
-# Use the script's configure command to install dependencies and create config files
-RUN ./overseer/overseer.sh configure ${OVERSEER_DIR} ${DOTNET_PATH} 80
-# Enable services to start automatically when container starts
-RUN systemctl enable overseer nginx
-
-# Expose ports (80 for nginx, 9000 for direct access)
-EXPOSE 80 9000
-
-# Volume for persistent data (database is stored in /root/ by LiteDataContext)
-VOLUME ["/root", "/sys/fs/cgroup"]
-
-# Set environment variables
-ENV ASPNETCORE_ENVIRONMENT=Production
-ENV DOTNET_PRINT_TELEMETRY_MESSAGE=false
-ENV container=docker
-# Add .dotnet to PATH so dotnet command works from anywhere
-ENV PATH="${DOTNET_PATH}:${PATH}"
-
-# Health check using systemctl to verify the overseer service is running
-# This is more appropriate than HTTP checks since systemd manages the service lifecycle
+# The app serves the client itself, so a plain TCP probe of the root path is enough
+# to know the process is up and accepting requests.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-  CMD systemctl is-active overseer || exit 1
+  CMD ["/bin/sh", "-c", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET / HTTP/1.0\r\n\r\n' >&3 && head -1 <&3"]
 
-# Start systemd as init
-STOPSIGNAL SIGRTMIN+3
-ENTRYPOINT ["/lib/systemd/systemd"]
+ENTRYPOINT ["dotnet", "/app/Overseer.Server.dll"]

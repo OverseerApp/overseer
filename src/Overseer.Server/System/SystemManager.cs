@@ -1,18 +1,20 @@
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using log4net;
+using Microsoft.Extensions.Hosting;
 using Octokit;
 using Overseer.Server.Models;
 
 namespace Overseer.Server.System
 {
-  public class SystemManager(IWebHostEnvironment environment, IGitHubClient gitHubClient) : ISystemManager
+  /// <summary>
+  /// Update and restart handling for a containerised Overseer.
+  ///
+  /// The old install script managed a systemd service and could replace the app in place. Overseer now
+  /// runs as a container image, so an update means pulling a new image and a restart means the
+  /// container runtime starting a fresh process; the server no longer shells out to anything.
+  /// </summary>
+  public class SystemManager(IHostApplicationLifetime lifetime, IGitHubClient gitHubClient) : ISystemManager
   {
     static readonly ILog Log = LogManager.GetLogger(typeof(SystemManager));
-
-    const string OverseerScriptName = "overseer.sh";
-
-    readonly IWebHostEnvironment _environment = environment;
 
     readonly IGitHubClient _gitHubClient = gitHubClient;
 
@@ -78,72 +80,26 @@ namespace Overseer.Server.System
       return updateInfo;
     }
 
-    public void InitiateUpdate(string version)
-    {
-      InvokeOverseerScript("update", version, $"\"{_environment.ContentRootPath}\"", $"\"{GetDotNetPath()}\"");
-    }
+    public void InitiateUpdate(string version) =>
+      throw new NotSupportedException(
+        $"Overseer is updated by pulling a new container image: docker pull ghcr.io/overseerapp/overseer:{version} && docker restart <container>."
+      );
 
+    /// <summary>
+    /// Stops the application so the container runtime starts a fresh process. Without a restart
+    /// policy the container simply exits, which is what a stopped service used to mean.
+    /// </summary>
     public void InitiateRestart()
     {
-      InvokeOverseerScript("restart");
+      Log.Info("Restart requested; stopping the application so the container runtime can start a new one.");
+      lifetime.StopApplication();
     }
 
-    public bool CanAutoUpdate()
-    {
-      // Auto-update is only supported on Linux with systemd
-      return RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && ServiceExists();
-    }
-
-    private static bool ServiceExists()
-    {
-      if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-      {
-        return false;
-      }
-
-      var servicePath = "/lib/systemd/system/overseer.service";
-      return File.Exists(servicePath);
-    }
-
-    private string? FindOverseerScript()
-    {
-      // Look for the updater script in several locations
-      var searchPaths = new[]
-      {
-        // Docker installation: /opt/overseer/overseer.sh
-        Path.Combine(_environment.ContentRootPath, "..", OverseerScriptName),
-        // Manual installation (scripts folder adjacent to app): ./scripts/overseer.sh
-        Path.Combine(_environment.ContentRootPath, "scripts", OverseerScriptName),
-        Path.Combine(_environment.ContentRootPath, "..", "scripts", OverseerScriptName),
-        // Absolute path for Docker: /opt/overseer/overseer.sh
-        Path.Combine("/opt/overseer", OverseerScriptName),
-        // Legacy path (keeping for backward compatibility)
-        Path.Combine("/opt/overseer/scripts", OverseerScriptName),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "overseer/scripts", OverseerScriptName),
-      };
-
-      return searchPaths.FirstOrDefault(p => File.Exists(p));
-    }
-
-    private string GetDotNetPath()
-    {
-      // Try to determine the .NET path
-      var possiblePaths = new[]
-      {
-        // Docker installation: /opt/overseer/.dotnet
-        Path.Combine(_environment.ContentRootPath, "..", ".dotnet"),
-        // Manual installation relative to current directory
-        Path.Combine(Directory.GetCurrentDirectory(), ".dotnet"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet"),
-        // Absolute path for Docker
-        "/opt/overseer/.dotnet",
-        // System-wide installations
-        "/usr/share/dotnet",
-        "/opt/.dotnet",
-      };
-
-      return possiblePaths.FirstOrDefault(path => Directory.Exists(path) && File.Exists(Path.Combine(path, "dotnet"))) ?? possiblePaths[0];
-    }
+    /// <summary>
+    /// The server cannot replace its own image from the inside, so the UI should point at the
+    /// container image tag instead of offering an in-place update.
+    /// </summary>
+    public bool CanAutoUpdate() => false;
 
     private static string NormalizeVersion(string? version)
     {
@@ -200,48 +156,6 @@ namespace Overseer.Server.System
       }
 
       return true;
-    }
-
-    private void InvokeOverseerScript(string action, params string[] args)
-    {
-      if (!CanAutoUpdate())
-      {
-        throw new Exception("Restart not supported on this platform.");
-      }
-
-      if (!ServiceExists())
-      {
-        throw new Exception("Overseer service not found. This operation requires the application to be running as a systemd service.");
-      }
-
-      var overseerScriptPath = FindOverseerScript();
-      if (string.IsNullOrEmpty(overseerScriptPath))
-      {
-        throw new Exception("Overseer script not found. Please ensure overseer.sh is available.");
-      }
-
-      var arguments = args.Length > 0 ? $" {string.Join(" ", args)}" : string.Empty;
-      var command = $"nohup /bin/bash {overseerScriptPath} {action}{arguments} >> /var/log/overseer.log 2>&1 &";
-
-      Log.Info($"Executing {action} with command: {command}");
-
-      var processInfo = new ProcessStartInfo
-      {
-        FileName = "/bin/bash",
-        Arguments = $"-c \"{command}\"",
-        UseShellExecute = false,
-        CreateNoWindow = true,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-      };
-
-      var process = Process.Start(processInfo);
-      if (process == null)
-      {
-        throw new Exception($"Failed to start process for action: {action}");
-      }
-
-      process.WaitForExit();
     }
   }
 }
