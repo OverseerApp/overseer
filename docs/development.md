@@ -102,19 +102,29 @@ cd src
 
 **Script parameters:**
 
-| Parameter      | Description                                                 |
-| -------------- | ----------------------------------------------------------- |
-| `-SkipPlugins` | Skip the plugin build/publish step                          |
-| `-SkipClient`  | Start the server only, without launching the Angular client |
+| Parameter      | Description                                                                        |
+| -------------- | ---------------------------------------------------------------------------------- |
+| `-SkipPlugins` | Skip the plugin build/publish step                                                 |
+| `-SkipClient`  | Start the server only, without launching the Angular client                        |
+| `-InProcess`   | Load plugins into the server process instead of one process per plugin (debugging) |
 
 **What the script does:**
 
 1. Builds the .NET server (`dotnet build --configuration Debug`)
-2. Discovers and publishes each plugin from the sibling `plugins/` directory into `bin/Debug/<tfm>/Plugins/`
-3. Generates `plugin.json` metadata for each plugin (from the plugin repo, or by reading `.csproj` properties and cross-referencing `overseer.plugin-registry`)
-4. Opens the server in a new window running `dotnet watch --Environment=Development`
-5. Opens the client in a new window running `npm start`
-6. Stays open at an `overseer>` interactive prompt for process management
+2. Publishes `Overseer.PluginHost` into `bin/Debug/<tfm>/Overseer.PluginHost/` so the server can
+   launch plugin processes (skipped with `-InProcess`)
+3. Discovers and publishes each plugin from the sibling `plugins/` directory into `bin/Debug/<tfm>/Plugins/`
+4. Copies each plugin's `plugin.json` manifest next to the published assembly. A plugin without a
+   manifest is reported and skipped - the manifest must name the entry assembly and entry type, so
+   it cannot be generated from `.csproj` metadata
+5. Opens the server in a new window running `dotnet watch --Environment=Development`
+6. Opens the client in a new window running `npm start`
+7. Stays open at an `overseer>` interactive prompt for process management
+
+**Debugging a plugin:** run `./start-dev.ps1 -InProcess`. Plugins then load into the server process,
+so breakpoints and profilers attach normally. You lose crash isolation, which is the point of the
+default mode, so use it for debugging rather than as your everyday setup. Attaching a debugger to
+the out-of-process `Overseer.PluginHost` process also works if you need the real topology.
 
 **Interactive commands:**
 
@@ -195,22 +205,31 @@ The start-dev script expects plugins to live in a `plugins/` directory that is a
 
 #### Plugin Metadata (`plugin.json`)
 
-Each published plugin directory needs a `plugin.json` file. The script resolves it in this priority order:
+Every plugin **must** ship its own `plugin.json`; nothing is generated on its behalf. The script
+looks for it in this order and skips the plugin if none is found:
 
 1. `plugin.json` at the plugin repository root (`plugins/<name>/plugin.json`)
 2. `plugin.json` inside the `src/` directory
 3. `plugin.json` next to the `.csproj` file
-4. Auto-generated from `.csproj` `<Version>`, `<Description>`, and `<Authors>` properties, cross-referenced against `overseer.plugin-registry/plugins.json`
 
-A minimal `plugin.json`:
+The manifest names the entry point and declares the contract range, so the host never has to guess
+by globbing assemblies. A minimal `plugin.json`:
 
 ```json
 {
+  "id": "my-plugin",
   "name": "My Plugin",
   "author": "Your Name",
   "description": "What this plugin does.",
   "license": "MIT",
   "githubRepository": "https://github.com/yourorg/my-plugin",
-  "version": "1.0.0"
+  "version": "1.0.0",
+  "entry": "Overseer.MyPlugin.dll",
+  "entryType": "Overseer.MyPlugin.MyPluginPlugin",
+  "capabilities": "MachineProvider",
+  "contract": { "min": "2.0.0", "max": "2" }
 }
 ```
+
+`overseer.plugin-registry/plugins.json` is no longer consulted by the dev script; it exists so the
+application can list and install published plugins.

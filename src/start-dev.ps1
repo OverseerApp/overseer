@@ -3,7 +3,8 @@
 
 param(
     [switch]$SkipPlugins,
-    [switch]$SkipClient
+    [switch]$SkipClient,
+    [switch]$InProcess
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,13 +35,18 @@ function Start-DevProcess {
         [string]$Title,
         [string]$WorkingDirectory,
         [string]$Command,
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [hashtable]$Environment = @{}
     )
-    
+
+    # The child runs in its own window, so the only way to hand it configuration is through its own
+    # shell command line.
+    $envSetup = ($Environment.GetEnumerator() | ForEach-Object { "`$env:$($_.Key)='$($_.Value)'; " }) -join ''
+
     $argList = @(
         "-NoExit",
         "-Command",
-        "Set-Location '$WorkingDirectory'; Write-Host 'Starting $Title...' -ForegroundColor Cyan; $Command $($Arguments -join ' ')"
+        "Set-Location '$WorkingDirectory'; Write-Host 'Starting $Title...' -ForegroundColor Cyan; ${envSetup}$Command $($Arguments -join ' ')"
     )
     
     return Start-Process $psExe -ArgumentList $argList -WindowStyle Normal -PassThru
@@ -74,6 +80,34 @@ if (-not $serverBinPath) {
     exit 1
 }
 Write-Host "Server output: $serverBinPath" -ForegroundColor DarkGray
+
+# Step 1b: Publish the plugin host next to the server.
+#
+# Plugins now run in their own process by default, and the supervisor looks for the host executable
+# beside the server assembly (or in an Overseer.PluginHost subfolder). Without this step every plugin
+# would fail to load with "Could not find Overseer.PluginHost.exe".
+if (-not $InProcess) {
+    Write-Host ""
+    Write-Host "=== Publishing Plugin Host ===" -ForegroundColor Cyan
+    $pluginHostPath = Join-Path $srcPath "Overseer.PluginHost"
+    $pluginHostOutput = Join-Path $serverBinPath "Overseer.PluginHost"
+
+    dotnet publish (Join-Path $pluginHostPath "Overseer.PluginHost.csproj") `
+        --configuration Debug `
+        --output $pluginHostOutput `
+        --nologo -v q
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Plugin host build failed!" -ForegroundColor Red
+        exit 1
+    }
+
+    Write-Host "Plugin host output: $pluginHostOutput" -ForegroundColor DarkGray
+}
+else {
+    Write-Host ""
+    Write-Host "Plugin host skipped (-InProcess): plugins load into the server process." -ForegroundColor Yellow
+}
 
 # Step 2: Build and publish plugins
 if (-not $SkipPlugins) {
@@ -155,31 +189,13 @@ if (-not $SkipPlugins) {
                         Copy-Item $existingMetadata -Destination $metadataOutputPath -Force
                     }
                     else {
-                        # Try to match from the plugin registry
-                        $registryMatch = $registryItems | Where-Object {
-                            $_.githubRepository -match [regex]::Escape($pluginName)
-                        } | Select-Object -First 1
-
-                        # Read csproj for fallback metadata
-                        [xml]$csprojXml = Get-Content $proj.FullName
-                        $propGroup = $csprojXml.Project.PropertyGroup
-                        $version = ($propGroup.Version | Select-Object -First 1) ?? "0.0.0"
-                        $description = ($propGroup.Description | Select-Object -First 1) ?? $pluginName
-                        $authors = ($propGroup.Authors | Select-Object -First 1) ?? "Unknown"
-
-                        $metadata = @{
-                            name             = if ($registryMatch) { $registryMatch.name } else { $pluginName }
-                            author           = if ($registryMatch) { $registryMatch.author } else { $authors }
-                            description      = if ($registryMatch) { $registryMatch.description } else { $description }
-                            githubRepository = if ($registryMatch) { $registryMatch.githubRepository } else { "" }
-                            license          = if ($registryMatch) { $registryMatch.license } else { "" }
-                            version          = $version
-                        }
-
-                        $metadata | ConvertTo-Json | Set-Content -Path $metadataOutputPath -Encoding UTF8
+                        # A v2 manifest must name the entry assembly and entry type, which cannot be
+                        # guessed reliably from here, so refuse rather than write a manifest the host
+                        # would reject at load time with a more confusing error.
+                        Write-Host "  $pluginName has no plugin.json. Add one at $($pluginDir.FullName)\plugin.json with id, version, entry, entryType and contract." -ForegroundColor Red
+                        Remove-Item $pluginOutputDir -Recurse -Force -ErrorAction SilentlyContinue
+                        continue
                     }
-
-                    Write-Host "  Generated plugin.json for $pluginName" -ForegroundColor DarkGray
                 }
 
                 Write-Host "  Published $pluginName" -ForegroundColor Green
@@ -219,10 +235,15 @@ $clientProcess = $null
 
 function Start-Server {
     Write-Host "Starting Server..." -ForegroundColor Yellow
+
+    # Load plugins into the server process so breakpoints and profilers attach normally.
+    $serverEnv = if ($InProcess) { @{ OVERSEER_PLUGIN_HOST = "in-process" } } else { @{} }
+
     $script:serverProcess = Start-DevProcess -Title "Overseer Server" `
         -WorkingDirectory $serverPath `
         -Command "dotnet" `
-        -Arguments @("watch", "--Environment=Development")
+        -Arguments @("watch", "--Environment=Development") `
+        -Environment $serverEnv
 }
 
 function Start-Client {
@@ -256,6 +277,12 @@ if (-not $SkipClient) {
     Write-Host "  Client: npm start (port 4200)" -ForegroundColor Cyan
 }
 Write-Host "  Plugins: $serverBinPath\Plugins" -ForegroundColor Cyan
+if ($InProcess) {
+    Write-Host "  Mode: in-process (plugins run inside the server; debuggable, no crash isolation)" -ForegroundColor Cyan
+}
+else {
+    Write-Host "  Mode: out-of-process (one Overseer.PluginHost process per plugin)" -ForegroundColor Cyan
+}
 Write-Host ""
 Write-Host "Commands: [rb] restart backend  [rf] restart frontend  [ra] restart all  [sb] stop backend  [sf] stop frontend  [q] quit  [?] help" -ForegroundColor DarkCyan
 Write-Host ""
