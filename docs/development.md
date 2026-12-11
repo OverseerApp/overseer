@@ -145,6 +145,22 @@ If you prefer to start each process manually:
 
 ### Plugin Development
 
+#### How plugins run
+
+Each installed plugin is loaded by a separate `Overseer.PluginHost` process that the server launches
+and supervises. The server and the host exchange JSON-RPC over a named pipe: providers,
+configuration providers and failure detection analyzers become remote adapters on the server side,
+and the plugin's statuses, log calls and settings requests travel back the other way. A plugin that
+crashes - including a native crash that managed code cannot catch - takes down only its own process,
+and the supervisor restarts it with escalating backoff.
+
+To debug a plugin inside the server process instead, set `OVERSEER_PLUGIN_HOST=in-process` before
+starting the server. The plugin then runs in an assembly load context in the server itself, which
+makes breakpoints and profilers straightforward at the cost of isolation.
+
+The wire protocol lives in `src/Overseer.PluginHost.Protocol`, and `src/Overseer.PluginHost.Tests`
+drives the real host process against a real plugin, so protocol changes are covered end to end.
+
 #### Directory Structure
 
 The start-dev script expects plugins to live in a `plugins/` directory that is a **sibling of the `overseer` repository root**. The optional plugin registry lives in a sibling `overseer.plugin-registry/` directory:

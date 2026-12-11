@@ -62,10 +62,20 @@ public static class Extensions
     // Plugin plumbing. The runtime manager owns every loaded plugin and is the only seam the rest of
     // the server uses to reach plugin code.
     services.AddSingleton<PluginPathResolver>();
+    services.AddSingleton<IPluginDataPathProvider>(sp => sp.GetRequiredService<PluginPathResolver>());
     services.AddSingleton<IPluginHttpClientProvider, PluginHttpClientProvider>();
     services.AddSingleton<IPluginContextProvider, PluginContextProvider>();
     services.AddSingleton<ICertificateExceptionNotifier, CertificateExceptionNotifier>();
-    services.AddSingleton<IPluginRuntimeFactory, OutOfProcessPluginRuntimeFactory>();
+    services.AddSingleton<IPluginRuntimeFactory>(sp =>
+    {
+      // Process isolation is the default and the point of the v2 architecture, but a host that
+      // cannot spawn processes (or a test that wants speed) can opt back into in-process loading.
+      var inProcess = string.Equals(Environment.GetEnvironmentVariable("OVERSEER_PLUGIN_HOST"), "in-process", StringComparison.OrdinalIgnoreCase);
+
+      return inProcess
+        ? new InProcessPluginRuntimeFactory(sp.GetRequiredService<IPluginContextProvider>())
+        : new OutOfProcessPluginRuntimeFactory(sp.GetRequiredService<IPluginDataPathProvider>(), sp.GetRequiredService<ICertificateExceptionNotifier>());
+    });
     services.AddSingleton(sp => new PluginRuntimeManager(sp.GetRequiredService<PluginPathResolver>(), sp.GetRequiredService<IPluginRuntimeFactory>()));
     services.AddSingleton<MachineProviderManager>();
 
