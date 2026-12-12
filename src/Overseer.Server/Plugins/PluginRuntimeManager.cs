@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using log4net;
 using Overseer.Server.Integration;
 using Overseer.Server.Integration.Automation;
@@ -83,6 +84,7 @@ public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginRuntim
       }
 
       _runtimes[key] = runtime;
+      RecordMachineTypes(runtime);
       RebuildMachineTypeIndex();
       return runtime;
     }
@@ -192,6 +194,52 @@ public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginRuntim
   }
 
   public bool ProvidesMachineType(string machineType) => _machineTypeIndex.ContainsKey(machineType);
+
+  const string MachineTypesFile = "machine-types.json";
+
+  /// <summary>
+  /// Machine types the plugin provides. Taken from the plugin while it runs, otherwise from what it
+  /// reported the last time it loaded, so the machines of a faulted plugin can still be identified.
+  /// </summary>
+  public IReadOnlyCollection<string> KnownMachineTypes(string pluginId)
+  {
+    var runtime = Find(pluginId);
+    if (runtime?.State == PluginState.Running)
+    {
+      try
+      {
+        return [.. runtime.GetMachineTypes().Select(t => t.Name)];
+      }
+      catch (Exception ex)
+      {
+        Log.Warn($"Plugin {pluginId} failed to describe its machine types; using the recorded list: {ex.Message}");
+      }
+    }
+
+    try
+    {
+      var file = Path.Combine(paths.For(pluginId), MachineTypesFile);
+      return File.Exists(file) ? JsonSerializer.Deserialize<string[]>(File.ReadAllText(file)) ?? [] : [];
+    }
+    catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+    {
+      Log.Warn($"Could not read the recorded machine types of plugin {pluginId}: {ex.Message}");
+      return [];
+    }
+  }
+
+  void RecordMachineTypes(IPluginRuntime runtime)
+  {
+    try
+    {
+      var types = runtime.GetMachineTypes().Select(t => t.Name).ToArray();
+      File.WriteAllText(Path.Combine(paths.For(runtime.Manifest.Id), MachineTypesFile), JsonSerializer.Serialize(types));
+    }
+    catch (Exception ex)
+    {
+      Log.Warn($"Could not record the machine types of plugin {runtime.Manifest.Id}: {ex.Message}");
+    }
+  }
 
   IPluginRuntime CreateRuntime(string directory) => runtimeFactory.Create(directory);
 

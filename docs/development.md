@@ -192,6 +192,11 @@ match, when it has no checksum, when it is larger than the size limits, when an 
 outside the plugin directory, or when its `plugin.json` id differs from the registry id. Plugins are
 installed into `Plugins/<id>/` and identified by id everywhere (install, uninstall, restart).
 
+Uninstalling a machine plugin also deletes every machine of the types it provides (unless another
+running plugin provides the same type). The UI lists those machines and asks for confirmation first.
+Each plugin's machine types are recorded under `Plugins/.data/<id>/machine-types.json` when it loads,
+so the machines of a faulted plugin are still found.
+
 #### Directory Structure
 
 The start-dev script expects plugins to live in a `plugins/` directory that is a **sibling of the `overseer` repository root**. The optional plugin registry lives in a sibling `overseer.plugin-registry/` directory:

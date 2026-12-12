@@ -19,13 +19,15 @@ public sealed class PluginManagerTests : IDisposable
   readonly string _root = Path.Combine(Path.GetTempPath(), "overseer-plugin-manager-tests", Guid.NewGuid().ToString("N"));
   readonly FakeSource _source = new();
   readonly RestartMonitoringChannel _restartMonitoring = new();
+  readonly FakeMachineManager _machines = new();
+  readonly PluginRuntimeManager _runtimeManager;
   readonly PluginManager _manager;
 
   public PluginManagerTests()
   {
     var paths = new PluginPathResolver(_root, Path.Combine(_root, ".data"));
-    var runtimeManager = new PluginRuntimeManager(paths, new FakeRuntimeFactory());
-    _manager = new PluginManager(_source, runtimeManager, paths, new MachineProviderManager(runtimeManager), _restartMonitoring);
+    _runtimeManager = new PluginRuntimeManager(paths, new FakeRuntimeFactory());
+    _manager = new PluginManager(_source, _runtimeManager, paths, new MachineProviderManager(_runtimeManager), _machines, _restartMonitoring);
   }
 
   public void Dispose()
@@ -66,6 +68,36 @@ public sealed class PluginManagerTests : IDisposable
     var uninstallRefresh = _restartMonitoring.ReadAsync(subscriber);
     Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
     Assert.True(await uninstallRefresh.WaitAsync(TimeSpan.FromSeconds(5)));
+  }
+
+  [Fact]
+  public async Task UninstallRemovesOnlyTheMachinesThatUseThePlugin()
+  {
+    _source.Add("overseer.octoprint", "OctoPrint", "1.0.0", Package("overseer.octoprint", "1.0.0"));
+    _source.Add("overseer.moonraker", "Moonraker", "1.0.0", Package("overseer.moonraker", "1.0.0"));
+    Assert.True(await _manager.InstallPlugin("overseer.octoprint"));
+    Assert.True(await _manager.InstallPlugin("overseer.moonraker"));
+    _machines.Add(1, "Prusa", "overseer.octoprint.printer");
+    _machines.Add(2, "Voron", "overseer.moonraker.printer");
+
+    Assert.Equal([1], _manager.GetMachinesUsingPlugin("overseer.octoprint").Select(m => m.Id));
+    Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
+
+    Assert.Equal([2], _machines.GetMachines().Select(m => m.Id));
+  }
+
+  [Fact]
+  public async Task UninstallRemovesTheMachinesOfAPluginThatIsNotRunning()
+  {
+    _source.Add("overseer.octoprint", "OctoPrint", "1.0.0", Package("overseer.octoprint", "1.0.0"));
+    Assert.True(await _manager.InstallPlugin("overseer.octoprint"));
+    _machines.Add(1, "Prusa", "overseer.octoprint.printer");
+
+    // A faulted or stopped plugin cannot report its machine types; the types recorded at load are used.
+    await _runtimeManager.UnloadAsync("overseer.octoprint");
+
+    Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
+    Assert.Empty(_machines.GetMachines());
   }
 
   [Fact]
@@ -237,7 +269,7 @@ public sealed class PluginManagerTests : IDisposable
       return Task.CompletedTask;
     }
 
-    public IReadOnlyList<MachineTypeDescriptor> GetMachineTypes() => [];
+    public IReadOnlyList<MachineTypeDescriptor> GetMachineTypes() => [new MachineTypeDescriptor { Name = $"{manifest.Id}.printer" }];
 
     public Task<IMachineProvider> CreateProviderAsync(string machineType, Machine machine, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();
@@ -254,6 +286,37 @@ public sealed class PluginManagerTests : IDisposable
   sealed class FakeHttpClientFactory : IHttpClientFactory
   {
     public HttpClient CreateClient(string name) => new();
+  }
+
+  sealed class FakeMachineManager : IMachineManager
+  {
+    readonly List<Machine> _machines = [];
+
+    public void Add(int id, string name, string machineType) => _machines.Add(new Machine { Id = id, Name = name, MachineType = machineType });
+
+    public IReadOnlyList<Machine> GetMachines(bool maskSensitiveData = false) => [.. _machines];
+
+    public Machine GetMachine(int id) => _machines.Single(m => m.Id == id);
+
+    public Machine? DeleteMachine(int machineId)
+    {
+      var machine = _machines.SingleOrDefault(m => m.Id == machineId);
+      if (machine is not null)
+        _machines.Remove(machine);
+      return machine;
+    }
+
+    public IDictionary<string, IEnumerable<Overseer.Server.Models.MachineMetadata>> GetMachineMetadata() => throw new NotSupportedException();
+
+    public Task<Machine> CreateMachine(Machine machine) => throw new NotSupportedException();
+
+    public Task<Machine> UpdateMachine(Machine machine) => throw new NotSupportedException();
+
+    public void SortMachines(List<int> sortOrder) => throw new NotSupportedException();
+
+    public Task EnableMonitoring(int machineId) => throw new NotSupportedException();
+
+    public Task DisableMonitoring(int machineId) => throw new NotSupportedException();
   }
 
   sealed class FakeHostEnvironment(string environmentName) : IHostEnvironment

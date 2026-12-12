@@ -19,6 +19,7 @@ public class PluginManager(
   PluginRuntimeManager runtimeManager,
   PluginPathResolver paths,
   MachineProviderManager providerManager,
+  IMachineManager machineManager,
   IRestartMonitoringChannel restartMonitoringChannel
 ) : IPluginManager
 {
@@ -198,9 +199,17 @@ public class PluginManager(
       }
 
       var machineTypes = MachineTypesOf(pluginId);
+      var affectedMachines = GetMachinesUsingPlugin(pluginId);
       await runtimeManager.UnloadAsync(pluginId);
       foreach (var directory in directories)
         TryDelete(directory);
+
+      // A machine whose plugin is gone can no longer be monitored, configured or even displayed.
+      foreach (var machine in affectedMachines)
+      {
+        machineManager.DeleteMachine(machine.Id);
+        Log.Info($"Removed machine {machine.Name} ({machine.MachineType}) with plugin {pluginId}");
+      }
 
       await RefreshMonitoringAsync(pluginId, machineTypes);
       Log.Info($"Successfully uninstalled plugin {pluginId}");
@@ -259,22 +268,33 @@ public class PluginManager(
     }
   }
 
-  IReadOnlyCollection<string> MachineTypesOf(string pluginId)
+  /// <summary>
+  /// Machines that depend on the plugin and are removed with it. A machine type that another running
+  /// plugin also provides keeps its machines, since they continue to work.
+  /// </summary>
+  public IReadOnlyList<PluginMachine> GetMachinesUsingPlugin(string pluginId)
   {
-    var runtime = runtimeManager.Find(pluginId);
-    if (runtime?.State != PluginState.Running)
+    if (string.IsNullOrWhiteSpace(pluginId))
       return [];
 
-    try
-    {
-      return [.. runtime.GetMachineTypes().Select(t => t.Name)];
-    }
-    catch (Exception ex)
-    {
-      Log.Warn($"Plugin {pluginId} failed to describe its machine types: {ex.Message}");
+    var types = new HashSet<string>(MachineTypesOf(pluginId), StringComparer.OrdinalIgnoreCase);
+    types.RemoveWhere(type =>
+      runtimeManager.FindByMachineType(type) is { } provider && !string.Equals(provider.Manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase)
+    );
+
+    if (types.Count == 0)
       return [];
-    }
+
+    return
+    [
+      .. machineManager
+        .GetMachines()
+        .Where(m => m.MachineType is not null && types.Contains(m.MachineType))
+        .Select(m => new PluginMachine(m.Id, m.Name ?? string.Empty, m.MachineType!)),
+    ];
   }
+
+  IReadOnlyCollection<string> MachineTypesOf(string pluginId) => runtimeManager.KnownMachineTypes(pluginId);
 
   /// <summary>
   /// Moves the extracted package into <c>Plugins/&lt;id&gt;</c>. Existing copies are moved aside rather than

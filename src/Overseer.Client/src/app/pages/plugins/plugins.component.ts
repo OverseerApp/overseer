@@ -1,10 +1,11 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 import { I18NextPipe } from 'angular-i18next';
-import { catchError, forkJoin, map, Observable, of, tap } from 'rxjs';
+import { catchError, forkJoin, map, Observable, of, switchMap, tap } from 'rxjs';
 import { CardSectionComponent } from '../../components/card-section/card-section.component';
 import { PluginCardComponent } from '../../components/plugin-card/plugin-card.component';
 import { PluginInfo } from '../../models/plugin-info.model';
+import { DialogService } from '../../services/dialog.service';
 import { PluginsService } from '../../services/plugins.service';
 import { ToastsService } from '../../services/toast.service';
 
@@ -12,6 +13,7 @@ import { ToastsService } from '../../services/toast.service';
   selector: 'app-plugins',
   templateUrl: './plugins.component.html',
   imports: [CardSectionComponent, I18NextPipe, PluginCardComponent],
+  providers: [DialogService],
 })
 export class PluginsComponent {
   showInstalledPlugins = input<boolean>(true);
@@ -20,6 +22,7 @@ export class PluginsComponent {
 
   private pluginsService = inject(PluginsService);
   private toastsService = inject(ToastsService);
+  private dialogService = inject(DialogService);
   private refresh = signal(false);
 
   protected busy = signal<'installing' | 'uninstalling' | 'restarting' | undefined>(undefined);
@@ -104,13 +107,36 @@ export class PluginsComponent {
     if (selected.length === 0) return;
 
     this.busy.set('uninstalling');
-    this.runForEach(selected, (plugin) => this.pluginsService.uninstallPlugin(plugin)).subscribe((succeeded) => {
-      this.selectedInstalled.set(new Set());
-      this.complete(succeeded === selected.length, 'pluginUninstallSucceeded', 'pluginUninstallFailed');
-      if (succeeded > 0) {
-        this.pluginsUninstalled.emit();
-      }
-    });
+    // Machines cannot outlive the plugin that drives them, so the user confirms their removal first.
+    forkJoin(selected.map((plugin) => this.pluginsService.getMachinesUsingPlugin(plugin).pipe(catchError(() => of([])))))
+      .pipe(
+        map((results) => results.flat()),
+        switchMap(
+          (machines) =>
+            this.dialogService.prompt({
+              titleKey: 'uninstallPluginsTitle',
+              messageKey: machines.length > 0 ? 'uninstallPluginsRemovesMachines' : 'uninstallPluginsMayRemoveMachines',
+              items: machines.map((m) => `${m.name} (${m.machineType})`),
+              positiveActionTextKey: 'uninstall',
+              negativeActionTextKey: 'cancel',
+              danger: true,
+            }).closed as Observable<boolean>
+        )
+      )
+      .subscribe((confirmed) => {
+        if (!confirmed) {
+          this.busy.set(undefined);
+          return;
+        }
+
+        this.runForEach(selected, (plugin) => this.pluginsService.uninstallPlugin(plugin)).subscribe((succeeded) => {
+          this.selectedInstalled.set(new Set());
+          this.complete(succeeded === selected.length, 'pluginUninstallSucceeded', 'pluginUninstallFailed');
+          if (succeeded > 0) {
+            this.pluginsUninstalled.emit();
+          }
+        });
+      });
   }
 
   protected restartPlugin(plugin: PluginInfo): void {

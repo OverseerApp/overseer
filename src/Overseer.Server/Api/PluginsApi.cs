@@ -20,6 +20,9 @@ public static class PluginsApi
 
     group.MapDelete("/{pluginId}", (string pluginId, IPluginManager pluginManager) => pluginManager.UninstallPlugin(pluginId));
 
+    // Lets the UI warn which machines an uninstall will remove.
+    group.MapGet("/{pluginId}/machines", (string pluginId, IPluginManager pluginManager) => pluginManager.GetMachinesUsingPlugin(pluginId));
+
     // Installed plugins report their own runtime state, including why a load failed.
     group.MapGet("/installed", (IPluginManager pluginManager) => pluginManager.GetInstalledPlugins());
 

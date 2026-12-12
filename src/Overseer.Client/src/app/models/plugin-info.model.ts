@@ -19,3 +19,10 @@ export type PluginInfo = {
   /** Why the plugin is faulted or incompatible. */
   statusMessage?: string;
 };
+
+/** A machine that depends on a plugin and is removed when the plugin is uninstalled. */
+export type PluginMachine = {
+  id: number;
+  name: string;
+  machineType: string;
+};
