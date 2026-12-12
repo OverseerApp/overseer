@@ -4,7 +4,8 @@
 param(
     [switch]$MockPluginServer,
     [int]$MockPluginServerPort = 9100,
-    [switch]$SkipClient
+    [switch]$SkipClient,
+    [switch]$Reset
 )
 
 $ErrorActionPreference = "Stop"
@@ -223,6 +224,34 @@ if (-not $serverBinPath) {
     exit 1
 }
 Write-Host "Server output: $serverBinPath" -ForegroundColor DarkGray
+
+# Step 1a: Reset to a first-run state.
+#
+# Installed plugins live in the server output directory and the database in the user profile, so
+# neither `dotnet clean` nor deleting one of them alone brings back a clean setup.
+if ($Reset) {
+    Write-Host ""
+    Write-Host "=== Resetting Development State ===" -ForegroundColor Cyan
+
+    # LiteDB keeps a "-log" journal next to the database.
+    $resetTargets = @(
+        (Join-Path $serverBinPath "Plugins"),
+        (Join-Path $env:USERPROFILE "Overseer.db"),
+        (Join-Path $env:USERPROFILE "Overseer-log.db")
+    )
+
+    foreach ($target in $resetTargets) {
+        if (-not (Test-Path $target)) { continue }
+        try {
+            Remove-Item $target -Recurse -Force
+            Write-Host "  Removed $target" -ForegroundColor Green
+        }
+        catch {
+            Write-Host "  Could not remove $target. Stop any running Overseer server and try again. $($_.Exception.Message)" -ForegroundColor Red
+            exit 1
+        }
+    }
+}
 
 # Step 1b: Publish the plugin host next to the server.
 #

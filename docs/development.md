@@ -107,6 +107,7 @@ cd src
 | `-MockPluginServer`     | Package the local plugins into a feed and serve it; the server installs plugins from it      |
 | `-MockPluginServerPort` | Port for the mock plugin server (default `9100`)                                              |
 | `-SkipClient`           | Start the server only, without launching the Angular client                                   |
+| `-Reset`                | Delete installed plugins and the database (`%USERPROFILE%\Overseer.db`) to start from setup   |
 
 **What the script does:**
 

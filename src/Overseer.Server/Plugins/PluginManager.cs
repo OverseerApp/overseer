@@ -25,9 +25,10 @@ public class PluginManager(
 {
   static readonly ILog Log = LogManager.GetLogger(typeof(PluginManager));
 
-  // Generous for a plugin, small enough that a hostile or broken package cannot fill the disk.
-  public const long MaxPackageBytes = 256L * 1024 * 1024;
-  public const long MaxExtractedBytes = 1024L * 1024 * 1024;
+  // Only a guard against filling the disk; the checksum is what proves the package is genuine. Print
+  // Guard alone ships ~265 MB (532 MB expanded) of native ML runtimes, so the limits leave ample room.
+  public const long MaxPackageBytes = 1024L * 1024 * 1024;
+  public const long MaxExtractedBytes = 4L * 1024 * 1024 * 1024;
   public const int MaxPackageEntries = 10_000;
 
   public async Task<IEnumerable<PluginRegistryItem>> GetRegistryItems()

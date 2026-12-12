@@ -72,6 +72,9 @@ export class MachineFormComponent {
     return fields;
   });
 
+  /** Controls this component added, removed again whenever the form is rebuilt for another machine type. */
+  private ownedControls: string[] = [];
+
   constructor() {
     effect(() => {
       const form = this.form();
@@ -83,39 +86,35 @@ export class MachineFormComponent {
       if (!metadata) return;
       if (mode === 'edit' && !machine) return;
 
-      form.statusChanges.subscribe(() => {
-        const invalidControls: string[] = [];
-        Object.keys(form.controls).forEach((key) => {
-          const control = form.get(key);
-          if (control?.invalid) {
-            if (control instanceof UntypedFormGroup) {
-              Object.keys(control.controls).forEach((subKey) => {
-                if (control.get(subKey)?.invalid) {
-                  invalidControls.push(`${key}.${subKey}`);
-                }
-              });
-            } else {
-              invalidControls.push(key);
-            }
-          }
-        });
-        if (invalidControls.length > 0) {
-          console.log('Invalid form controls:', invalidControls);
-        }
+      // The form outlives a machine type change, so controls from the previous type must go. Leaving
+      // them would keep hidden required fields (and the old properties group) and the form would never
+      // become valid. Values the user already typed into shared fields such as the name are kept.
+      const previousValues: Record<string, unknown> = {};
+      this.ownedControls.forEach((name) => {
+        previousValues[name] = form.get(name)?.value;
+        form.removeControl(name, { emitEvent: false });
       });
+      this.ownedControls = [];
+
+      const setControl = (name: string, control: UntypedFormControl | UntypedFormGroup) => {
+        form.setControl(name, control, { emitEvent: false });
+        this.ownedControls.push(name);
+      };
 
       const metadataPropertyNames = new Set(metadata.map((m) => m.propertyName));
 
-      // Add controls for dynamic properties not in metadata
+      // Add controls for the standard machine inputs the plugin does not describe itself. Only the
+      // name is required; a machine does not need a webcam.
       machineInputProperties.forEach((key) => {
         if (!metadataPropertyNames.has(key as string)) {
-          form.addControl(key as string, new UntypedFormControl(machine?.[key] ?? null, Validators.required));
+          const value = machine?.[key] ?? previousValues[key] ?? (key === 'webcamOrientation' ? 'Default' : null);
+          setControl(key as string, new UntypedFormControl(value, key === 'name' ? Validators.required : null));
         }
       });
 
       // Add controls for metadata properties
       const propertiesGroup = new UntypedFormGroup({});
-      form.addControl('properties', propertiesGroup);
+      setControl('properties', propertiesGroup);
 
       metadata.forEach((metadata) => {
         var supportsSetup = metadata.displayType === 'Both' || metadata.displayType === 'SetupOnly';
@@ -131,12 +130,14 @@ export class MachineFormComponent {
           }
 
           if (machineInputProperties.includes(metadata.propertyName as MachineInputProperty)) {
-            form.addControl(propertyName, control);
+            setControl(propertyName, control);
           } else {
             propertiesGroup.addControl(propertyName, control);
           }
         }
       });
+
+      form.updateValueAndValidity();
     });
   }
 
