@@ -336,3 +336,6 @@ ASALocalRun/
 
 Overseer.Client.1/
 
+
+# Local development state (mock plugin feed)
+.dev/

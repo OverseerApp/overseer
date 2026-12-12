@@ -93,48 +93,54 @@ dotnet publish Overseer.Server.sln --configuration Release
 
 #### Using the start-dev Script (Recommended)
 
-The `src/start-dev.ps1` PowerShell script handles building the server, building and publishing any local plugins, then launching the server and client in separate terminal windows. After startup it stays open with an interactive prompt so you can restart processes without leaving the terminal:
+The `src/start-dev.ps1` PowerShell script builds the server, publishes the plugin host, optionally starts a mock plugin server fed from your local plugin checkouts, then launches the server and client in separate terminal windows. After startup it stays open with an interactive prompt so you can restart processes without leaving the terminal:
 
 ```powershell
 cd src
-./start-dev.ps1
+./start-dev.ps1 -MockPluginServer
 ```
 
 **Script parameters:**
 
-| Parameter      | Description                                                                        |
-| -------------- | ---------------------------------------------------------------------------------- |
-| `-SkipPlugins` | Skip the plugin build/publish step                                                 |
-| `-SkipClient`  | Start the server only, without launching the Angular client                        |
-| `-InProcess`   | Load plugins into the server process instead of one process per plugin (debugging) |
+| Parameter               | Description                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `-MockPluginServer`     | Package the local plugins into a feed and serve it; the server installs plugins from it      |
+| `-MockPluginServerPort` | Port for the mock plugin server (default `9100`)                                              |
+| `-SkipClient`           | Start the server only, without launching the Angular client                                   |
 
 **What the script does:**
 
 1. Builds the .NET server (`dotnet build --configuration Debug`)
 2. Publishes `Overseer.PluginHost` into `bin/Debug/<tfm>/Overseer.PluginHost/` so the server can
-   launch plugin processes (skipped with `-InProcess`)
-3. Discovers and publishes each plugin from the sibling `plugins/` directory into `bin/Debug/<tfm>/Plugins/`
-4. Copies each plugin's `plugin.json` manifest next to the published assembly. A plugin without a
-   manifest is reported and skipped - the manifest must name the entry assembly and entry type, so
-   it cannot be generated from `.csproj` metadata
+   launch plugin processes
+3. With `-MockPluginServer`:
+   - builds each plugin from the sibling `plugins/` directory and packages it into
+     `.dev/plugin-feed/` the same way a GitHub release is packaged (a zip with `plugin.json` at the
+     root) and records its SHA-256. Each package gets a `<version>-dev.<timestamp>` version so the
+     UI offers an update every time you repackage. A plugin without a manifest is reported and skipped
+   - starts `Overseer.DevPluginServer` in its own window to serve that feed
+   - starts the server with `Plugins__Source=Dev` and `Plugins__SourceUrl=http://localhost:<port>`
+4. Without `-MockPluginServer`, the server uses the public GitHub registry, as in production
 5. Opens the server in a new window running `dotnet watch --Environment=Development`
 6. Opens the client in a new window running `npm start`
 7. Stays open at an `overseer>` interactive prompt for process management
 
-**Debugging a plugin:** run `./start-dev.ps1 -InProcess`. Plugins then load into the server process,
-so breakpoints and profilers attach normally. You lose crash isolation, which is the point of the
-default mode, so use it for debugging rather than as your everyday setup. Attaching a debugger to
-the out-of-process `Overseer.PluginHost` process also works if you need the real topology.
+Plugins are not copied into the server any more: install, update and uninstall them from the
+Plugins page, exactly as a user would.
 
 **Interactive commands:**
 
-| Command                              | Action                                     |
-| ------------------------------------ | ------------------------------------------ | --- | ----------------------------------- | --------------------------------------- |
-| `rb`, `restart backend`, `server`    | Restart the .NET server window             |
-| `rf`, `restart frontend`, `client`   | Restart the Angular client window          |
-| `ra`, `restart all`, `restart`       | Restart both server and client             |     | `sb`, `stop backend`, `stop server` | Stop the .NET server without restarting |
-| `sf`, `stop frontend`, `stop client` | Stop the Angular client without restarting |     | `q`, `quit`, `exit`                 | Stop all processes and exit             |
-| `?`, `help`                          | Show command reference                     |
+| Command                              | Action                                                            |
+| ------------------------------------ | ----------------------------------------------------------------- |
+| `rb`, `restart backend`, `server`    | Restart the .NET server window                                    |
+| `rf`, `restart frontend`, `client`   | Restart the Angular client window                                 |
+| `ra`, `restart all`, `restart`       | Restart the server, client and mock plugin server                 |
+| `sb`, `stop backend`, `stop server`  | Stop the .NET server without restarting                           |
+| `sf`, `stop frontend`, `stop client` | Stop the Angular client without restarting                        |
+| `rp`, `repackage`                    | Rebuild the local plugins into the feed, then update them in the UI |
+| `rm`, `restart mock`                 | Restart the mock plugin server                                    |
+| `q`, `quit`, `exit`                  | Stop all processes and exit                                       |
+| `?`, `help`                          | Show command reference                                            |
 
 #### Manual Startup
 
@@ -164,12 +170,27 @@ and the plugin's statuses, log calls and settings requests travel back the other
 crashes - including a native crash that managed code cannot catch - takes down only its own process,
 and the supervisor restarts it with escalating backoff.
 
-To debug a plugin inside the server process instead, set `OVERSEER_PLUGIN_HOST=in-process` before
-starting the server. The plugin then runs in an assembly load context in the server itself, which
-makes breakpoints and profilers straightforward at the cost of isolation.
+To debug a plugin, attach a debugger to its `Overseer.PluginHost` process.
 
 The wire protocol lives in `src/Overseer.PluginHost.Protocol`, and `src/Overseer.PluginHost.Tests`
 drives the real host process against a real plugin, so protocol changes are covered end to end.
+
+#### Plugin sources and package verification
+
+The server finds and downloads plugins through an `IPluginSource`
+(`src/Overseer.Server/Plugins/Sources`):
+
+- `GitHubPluginSource` (default) reads the curated `overseer.plugin-registry` and installs the latest
+  GitHub release of each plugin. The release must have exactly one `.zip` asset; its checksum is the
+  SHA-256 digest GitHub records for the asset.
+- `HttpPluginSource` reads the feed served by `src/Overseer.DevPluginServer`. It is selected with
+  `Plugins:Source=Dev` and `Plugins:SourceUrl`, and only in the Development environment.
+
+Installs are resolved entirely on the server: the client sends only a plugin id, and the server
+looks up the release and checksum from the source. A package is refused when its checksum does not
+match, when it has no checksum, when it is larger than the size limits, when an entry would extract
+outside the plugin directory, or when its `plugin.json` id differs from the registry id. Plugins are
+installed into `Plugins/<id>/` and identified by id everywhere (install, uninstall, restart).
 
 #### Directory Structure
 
@@ -198,10 +219,10 @@ The start-dev script expects plugins to live in a `plugins/` directory that is a
 
 **Plugin directory rules:**
 
-- Each plugin is a subdirectory of `plugins/` named after the plugin (e.g. `overseer.octoprint`)
+- Each plugin is a subdirectory of `plugins/` (e.g. `overseer.octoprint`)
 - The plugin must have a `src/` subdirectory containing a `.sln` or `.slnx` solution file
 - Any `.csproj` inside `src/` whose directory name does **not** match `Test` or `Tests` is treated as the plugin project and published
-- Built output is written to `<server-bin>/Plugins/<plugin-name>/`
+- With `-MockPluginServer`, the package is written to `.dev/plugin-feed/<id>/<version>/package.zip`, keyed by the manifest `id`
 
 #### Plugin Metadata (`plugin.json`)
 
@@ -231,5 +252,6 @@ by globbing assemblies. A minimal `plugin.json`:
 }
 ```
 
-`overseer.plugin-registry/plugins.json` is no longer consulted by the dev script; it exists so the
-application can list and install published plugins.
+`overseer.plugin-registry/plugins.json` is not consulted by the dev script; the mock feed's registry
+is generated from each local `plugin.json`. The public registry lists published plugins, and each
+entry's `id` must match the plugin's `plugin.json` id.

@@ -26,11 +26,16 @@
         (click)="installSelectedPlugins()"
         [disabled]="selectedAvailable().size === 0 || busy()"
       >
-        <i class="bi bi-download"></i>
-        {{ 'install' | i18next }}
-        (
-        <span class="font-monospace">{{ selectedAvailable().size }}</span>
-        )
+        @if (busy() === 'installing') {
+          <span class="spinner-border spinner-border-sm"></span>
+          {{ (selectionIsUpdate() ? 'updating' : 'installing') | i18next }}
+        } @else {
+          <i class="bi bi-download"></i>
+          {{ (selectionIsUpdate() ? 'update' : 'install') | i18next }}
+          (
+          <span class="font-monospace">{{ selectedAvailable().size }}</span>
+          )
+        }
       </button>
     }
   </div>
@@ -48,12 +53,12 @@
       </div>
     } @else {
       <div class="list-group pt-3">
-        @for (plugin of availablePlugins(); track plugin.name) {
+        @for (plugin of availablePlugins(); track plugin.id) {
           <app-plugin-card
             [plugin]="plugin"
-            [selected]="selectedAvailable().has(plugin.name)"
+            [selected]="selectedAvailable().has(plugin.id)"
             [selectable]="true"
-            (selectionChange)="toggleAvailableSelection(plugin.name)"
+            (selectionChange)="toggleAvailableSelection(plugin.id)"
           >
           </app-plugin-card>
         }
@@ -92,11 +97,16 @@
           (click)="uninstallSelectedPlugins()"
           [disabled]="selectedInstalled().size === 0 || busy()"
         >
-          <i class="bi bi-trash"></i>
-          {{ 'uninstall' | i18next }}
-          (
-          <span class="font-monospace">{{ selectedInstalled().size }}</span>
-          )
+          @if (busy() === 'uninstalling') {
+            <span class="spinner-border spinner-border-sm"></span>
+            {{ 'uninstalling' | i18next }}
+          } @else {
+            <i class="bi bi-trash"></i>
+            {{ 'uninstall' | i18next }}
+            (
+            <span class="font-monospace">{{ selectedInstalled().size }}</span>
+            )
+          }
         </button>
       }
     </div>
@@ -113,12 +123,15 @@
         </div>
       } @else {
         <div class="list-group">
-          @for (plugin of installedPlugins(); track plugin.name) {
+          @for (plugin of installedPlugins(); track plugin.id) {
             <app-plugin-card
               [plugin]="plugin"
-              [selected]="selectedInstalled().has(plugin.name)"
+              [selected]="selectedInstalled().has(plugin.id)"
               [selectable]="true"
-              (selectionChange)="toggleInstalledSelection(plugin.name)"
+              [restartable]="true"
+              [busy]="!!busy()"
+              (selectionChange)="toggleInstalledSelection(plugin.id)"
+              (restartRequested)="restartPlugin(plugin)"
             >
             </app-plugin-card>
           }

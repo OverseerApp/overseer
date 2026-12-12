@@ -5,8 +5,8 @@ using Overseer.Server.Integration.Machines;
 namespace Overseer.Server.Plugins;
 
 /// <summary>
-/// A single loaded plugin. Implementations decide <em>where</em> the plugin's code runs; callers
-/// above this interface never know or care whether the plugin lives in this process or a child one.
+/// A single loaded plugin, running in its own <c>Overseer.PluginHost</c> process. Callers above this
+/// interface never deal with the process or the pipe.
 ///
 /// A runtime owns everything the plugin allocates, so unloading it must release all of it.
 /// </summary>
@@ -45,7 +45,7 @@ public interface IPluginRuntime : IAsyncDisposable
 
   /// <summary>
   /// Liveness detail for the UI: whether the plugin's process is alive, restarting, or parked after
-  /// repeated crashes. In-process plugins report only their state.
+  /// repeated crashes.
   /// </summary>
   PluginHealth GetHealth() => new(State, StatusMessage, false, 0);
 }

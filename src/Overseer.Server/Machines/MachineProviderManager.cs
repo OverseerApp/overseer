@@ -17,7 +17,7 @@ public class MachineProviderManager(PluginRuntimeManager pluginRuntimeManager) :
 {
   static readonly ILog Log = LogManager.GetLogger(typeof(MachineProviderManager));
 
-  readonly ConcurrentDictionary<int, IMachineProvider> _providerCache = new();
+  readonly ConcurrentDictionary<int, (string MachineType, IMachineProvider Provider)> _providerCache = new();
 
   public IDictionary<string, IEnumerable<MachineMetadata>> GetMachineMetadata() => pluginRuntimeManager.GetMachineMetadata();
 
@@ -36,12 +36,12 @@ public class MachineProviderManager(PluginRuntimeManager pluginRuntimeManager) :
       throw new InvalidOperationException("Machine type must be specified");
 
     if (_providerCache.TryGetValue(machine.Id, out var cached))
-      return cached;
+      return cached.Provider;
 
     try
     {
       var provider = await pluginRuntimeManager.CreateProviderAsync(machine, cancellationToken);
-      return _providerCache.GetOrAdd(machine.Id, provider);
+      return _providerCache.GetOrAdd(machine.Id, (machine.MachineType, provider)).Provider;
     }
     catch (Exception ex)
     {
@@ -50,14 +50,28 @@ public class MachineProviderManager(PluginRuntimeManager pluginRuntimeManager) :
     }
   }
 
-  public IEnumerable<IMachineProvider> GetProviders() => _providerCache.Values;
+  public IEnumerable<IMachineProvider> GetProviders() => _providerCache.Values.Select(c => c.Provider);
 
   public void RemoveProvider(int machineId)
   {
-    if (!_providerCache.TryRemove(machineId, out var provider))
+    if (!_providerCache.TryRemove(machineId, out var cached))
       return;
 
-    _ = StopQuietlyAsync(provider, machineId);
+    _ = StopQuietlyAsync(cached.Provider, machineId);
+  }
+
+  /// <summary>
+  /// Drops the providers for the given machine types so the next monitoring pass creates them from
+  /// the plugin as it is now, after it was installed, updated, restarted or removed.
+  /// </summary>
+  public void RemoveProviders(IEnumerable<string> machineTypes)
+  {
+    var types = new HashSet<string>(machineTypes, StringComparer.OrdinalIgnoreCase);
+    foreach (var (machineId, cached) in _providerCache)
+    {
+      if (types.Contains(cached.MachineType))
+        RemoveProvider(machineId);
+    }
   }
 
   async Task StopQuietlyAsync(IMachineProvider provider, int machineId)
@@ -75,7 +89,7 @@ public class MachineProviderManager(PluginRuntimeManager pluginRuntimeManager) :
 
   public async ValueTask DisposeAsync()
   {
-    foreach (var provider in _providerCache.Values)
+    foreach (var (_, provider) in _providerCache.Values)
     {
       try
       {

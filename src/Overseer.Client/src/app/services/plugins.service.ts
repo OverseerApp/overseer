@@ -15,10 +15,14 @@ export class PluginsService {
   }
 
   installPlugin(pluginInfo: PluginInfo): Observable<boolean> {
-    return this.http.post<boolean>(this.getEndpoint(), pluginInfo);
+    return this.http.post<boolean>(this.getEndpoint(pluginInfo.id), null);
   }
 
   uninstallPlugin(pluginInfo: PluginInfo): Observable<boolean> {
-    return this.http.delete<boolean>(this.getEndpoint(pluginInfo.name));
+    return this.http.delete<boolean>(this.getEndpoint(pluginInfo.id));
+  }
+
+  restartPlugin(pluginInfo: PluginInfo): Observable<void> {
+    return this.http.post<void>(this.getEndpoint(pluginInfo.id, 'restart'), null);
   }
 }

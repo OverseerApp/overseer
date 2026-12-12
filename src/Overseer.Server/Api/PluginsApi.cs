@@ -14,9 +14,11 @@ public static class PluginsApi
 
     group.MapGet("/", (IPluginManager pluginManager) => pluginManager.GetRegistryItems()).CacheOutput("RefreshCache");
 
-    group.MapPost("/", async (PluginRegistryItem item, IPluginManager pluginManager) => await pluginManager.InstallPlugin(item));
+    // Only the id is accepted: which package to download and its checksum are resolved server side
+    // from the plugin source, so a caller cannot point the server at an arbitrary package.
+    group.MapPost("/{pluginId}", async (string pluginId, IPluginManager pluginManager) => await pluginManager.InstallPlugin(pluginId));
 
-    group.MapDelete("/{pluginName}", (string pluginName, IPluginManager pluginManager) => pluginManager.UninstallPlugin(pluginName));
+    group.MapDelete("/{pluginId}", (string pluginId, IPluginManager pluginManager) => pluginManager.UninstallPlugin(pluginId));
 
     // Installed plugins report their own runtime state, including why a load failed.
     group.MapGet("/installed", (IPluginManager pluginManager) => pluginManager.GetInstalledPlugins());

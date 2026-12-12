@@ -1,145 +1,155 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
-using System.Text.Json;
 using log4net;
-using Octokit;
+using Overseer.Server.Channels;
+using Overseer.Server.Integration;
+using Overseer.Server.Machines;
 using Overseer.Server.Plugins.Models;
-using FileMode = System.IO.FileMode;
+using Overseer.Server.Plugins.Sources;
 
 namespace Overseer.Server.Plugins;
 
+/// <summary>
+/// Installs, updates, uninstalls and restarts plugins while the server is running. Each change is
+/// applied immediately: the plugin is loaded or unloaded and monitoring of its machines is refreshed,
+/// so no server restart is needed.
+/// </summary>
 public class PluginManager(
-  IHttpClientFactory httpClientFactory,
-  IGitHubClient gitHubClient,
+  IPluginSource source,
   PluginRuntimeManager runtimeManager,
-  PluginPathResolver paths
+  PluginPathResolver paths,
+  MachineProviderManager providerManager,
+  IRestartMonitoringChannel restartMonitoringChannel
 ) : IPluginManager
 {
-  static readonly JsonSerializerOptions JsonSerializerOptions = new() { PropertyNameCaseInsensitive = true };
-
   static readonly ILog Log = LogManager.GetLogger(typeof(PluginManager));
 
-  private static readonly string RegistryUrl = "https://raw.githubusercontent.com/OverseerApp/overseer.plugin-registry/refs/heads/main/plugins.json";
-
-  private readonly HttpClient _httpClient = httpClientFactory.CreateClient();
+  // Generous for a plugin, small enough that a hostile or broken package cannot fill the disk.
+  public const long MaxPackageBytes = 256L * 1024 * 1024;
+  public const long MaxExtractedBytes = 1024L * 1024 * 1024;
+  public const int MaxPackageEntries = 10_000;
 
   public async Task<IEnumerable<PluginRegistryItem>> GetRegistryItems()
   {
-    string response;
-    try
-    {
-      response = await _httpClient.GetStringAsync(RegistryUrl);
-    }
-    catch (Exception ex)
-    {
-      Log.Error($"Failed to fetch plugin registry from '{RegistryUrl}': {ex.Message}", ex);
-      throw new Exception($"Failed to fetch plugin registry from '{RegistryUrl}'. See inner exception for details.", ex);
-    }
+    var entries = await source.GetRegistryAsync();
+    var installed = GetInstalledPlugins().ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+    var items = new List<PluginRegistryItem>();
 
-    var items = JsonSerializer.Deserialize<IEnumerable<PluginRegistryItem>>(response, JsonSerializerOptions) ?? [];
-    var itemsWithLatestVersion = new List<PluginRegistryItem>();
-    var installed = GetInstalledPlugins().ToDictionary(p => p.Name, p => p, StringComparer.OrdinalIgnoreCase);
-
-    foreach (var item in items)
+    foreach (var entry in entries)
     {
+      PluginRelease? release = null;
       try
       {
-        var updateInfo = await GetPluginInfo(installed, item);
-        if (updateInfo is null)
-          continue;
-
-        itemsWithLatestVersion.Add(updateInfo);
+        release = await source.GetLatestReleaseAsync(entry);
       }
       catch (Exception ex)
       {
-        Log.Error($"Failed to fetch latest release for plugin {item.Name} from {item.GithubRepository}: {ex.Message}", ex);
-        continue;
+        Log.Error($"Failed to fetch latest release for plugin {entry.Id}: {ex.Message}", ex);
       }
+
+      installed.Remove(entry.Id, out var installedItem);
+      if (release is null && installedItem is null)
+        continue;
+
+      items.Add(
+        new PluginRegistryItem(
+          entry.Id,
+          entry.Name,
+          entry.Author ?? string.Empty,
+          entry.Description ?? string.Empty,
+          entry.GithubRepository ?? string.Empty,
+          entry.License ?? string.Empty,
+          release?.Version,
+          installedItem is not null,
+          installedItem?.InstalledVersion,
+          installedItem is not null && release is not null && !PluginIdentity.SameVersion(installedItem.InstalledVersion, release.Version),
+          release is not null,
+          release?.Sha256,
+          installedItem?.Contract ?? entry.Contract,
+          installedItem?.State,
+          installedItem?.StatusMessage
+        )
+      );
     }
 
-    return itemsWithLatestVersion;
+    // Plugins the source no longer offers (or never did) must still be visible so they can be removed.
+    items.AddRange(installed.Values);
+    return items;
   }
 
-  private async Task<PluginRegistryItem?> GetPluginInfo(Dictionary<string, PluginRegistryItem> installed, PluginRegistryItem item)
+  public IEnumerable<PluginRegistryItem> GetInstalledPlugins()
   {
-    var (owner, repoName) = PluginUtilities.ParseGitHubUrl(item.GithubRepository);
-    var latest = await gitHubClient.Repository.Release.GetLatest(owner, repoName);
-
-    if (latest.Assets.Count == 0)
-    {
-      Log.Warn($"No assets found for latest release of plugin {item.Name} from {item.GithubRepository}");
-      return null;
-    }
-
-    var zipFiles = latest.Assets.Where(a => a.Name.EndsWith(".zip")).ToList();
-    // there should only be a single zip file.
-    if (zipFiles.Count == 0)
-    {
-      Log.Warn($"No zip asset found for latest release of plugin {item.Name} from {item.GithubRepository}");
-      return null;
-    }
-
-    if (zipFiles.Count > 1)
-    {
-      Log.Warn($"Multiple zip assets found for latest release of plugin {item.Name} from {item.GithubRepository}. Using the first one.");
-    }
-
-    var zipFile = zipFiles[0];
-    installed.TryGetValue(item.Name, out var installedItem);
-    var installedVersion = installedItem?.Version;
-
-    return item with
-    {
-      Version = latest.TagName,
-      DownloadUrl = zipFile.BrowserDownloadUrl,
-      IsInstalled = installedVersion != null,
-      IsUpdateAvailable = installedVersion != null && installedVersion != latest.TagName,
-      InstalledVersion = installedVersion,
-      State = installedItem?.State,
-      StatusMessage = installedItem?.StatusMessage,
-    };
+    return paths
+      .PluginDirectories()
+      .Select(PluginManifestReader.TryRead)
+      .Where(manifest => manifest is not null && !string.IsNullOrWhiteSpace(manifest.Id))
+      .Cast<PluginManifest>()
+      .DistinctBy(manifest => manifest.Id, StringComparer.OrdinalIgnoreCase)
+      .Select(ToRegistryItem);
   }
 
-  public async Task<bool> InstallPlugin(PluginRegistryItem item)
+  public async Task<bool> InstallPlugin(string pluginId)
   {
-    var pluginZipPath = Path.Combine(Path.GetTempPath(), $"{item.Name}-{item.Version}-{Guid.NewGuid()}.zip");
+    if (!PluginIdentity.IsValidId(pluginId))
+    {
+      Log.Warn($"Refusing to install plugin with invalid id '{pluginId}'.");
+      return false;
+    }
+
+    var staging = Path.Combine(paths.StagingRoot, Guid.NewGuid().ToString("N"));
+    var packagePath = staging + ".zip";
+    var extractPath = Path.Combine(staging, "package");
+    IReadOnlyCollection<string>? previousMachineTypes = null;
 
     try
     {
-      var response = await _httpClient.GetAsync(item.DownloadUrl);
-      response.EnsureSuccessStatusCode();
-
-      await using (var fs = new FileStream(pluginZipPath, FileMode.Create, FileAccess.Write, FileShare.None))
+      var entry = (await source.GetRegistryAsync()).FirstOrDefault(e => string.Equals(e.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+      if (entry is null)
       {
-        await response.Content.CopyToAsync(fs);
-      }
-
-      // Verify before anything is written into the plugins directory. The checksum has to come from
-      // the registry, never from the package itself, or it proves nothing.
-      if (!string.IsNullOrWhiteSpace(item.Sha256) && !await MatchesChecksumAsync(pluginZipPath, item.Sha256))
-      {
-        Log.Error($"Refusing to install plugin {item.Name}: downloaded package checksum does not match the registry.");
+        Log.Warn($"Plugin {pluginId} is not in the plugin registry.");
         return false;
       }
 
-      var installPath = Path.Combine(paths.Root, item.Name);
-
-      // An update replaces a running plugin: unload first so nothing holds the files open.
-      var existingManifest = PluginManifestReader.TryRead(installPath);
-      if (existingManifest is not null && runtimeManager.Find(existingManifest.Id)?.State == PluginState.Running)
+      var release = await source.GetLatestReleaseAsync(entry);
+      if (release is null)
       {
-        await runtimeManager.UnloadAsync(existingManifest.Id);
+        Log.Warn($"Plugin {pluginId} has no installable release.");
+        return false;
       }
 
-      SafeExtract(pluginZipPath, item.Name, paths.Root);
+      Directory.CreateDirectory(paths.StagingRoot);
 
-      var manifest = PluginManifestReader.TryRead(installPath);
+      // Verify before anything is extracted. The checksum comes from the source, never from the package.
+      var actualSha256 = await DownloadAsync(release, packagePath);
+      if (!CryptographicOperations.FixedTimeEquals(Convert.FromHexString(actualSha256), Convert.FromHexString(release.Sha256)))
+      {
+        Log.Error($"Refusing to install plugin {pluginId} {release.Version}: package checksum {actualSha256} does not match {release.Sha256}.");
+        return false;
+      }
+
+      SafeExtract(packagePath, extractPath);
+
+      var manifest = PluginManifestReader.TryRead(extractPath);
       if (manifest is null)
       {
-        Log.Error($"Plugin {item.Name} was installed without a plugin.json manifest; removing it.");
-        TryDelete(installPath);
+        Log.Error($"Refusing to install plugin {pluginId}: the package has no readable plugin.json manifest.");
         return false;
       }
+
+      // A package for one plugin must not be able to replace another.
+      if (!string.Equals(manifest.Id, entry.Id, StringComparison.OrdinalIgnoreCase))
+      {
+        Log.Error($"Refusing to install plugin {pluginId}: the package manifest declares id '{manifest.Id}'.");
+        return false;
+      }
+
+      if (!PluginIdentity.SameVersion(manifest.Version, release.Version))
+        Log.Warn($"Plugin {pluginId} release {release.Version} contains manifest version {manifest.Version}.");
+
+      // An update replaces a running plugin: unload first so nothing holds the files open.
+      previousMachineTypes = MachineTypesOf(entry.Id);
+      await runtimeManager.UnloadAsync(entry.Id);
+      var installPath = await ReplaceInstallationAsync(entry.Id, extractPath, Path.Combine(staging, "previous"));
 
       try
       {
@@ -149,71 +159,70 @@ public class PluginManager(
       {
         // Files are in place and the UI will show why it did not load; rolling back a valid but
         // incompatible package would hide that reason.
-        Log.Error($"Plugin {item.Name} installed but did not load: {ex.Message}");
+        Log.Error($"Plugin {pluginId} installed but did not load: {ex.Message}");
         return false;
       }
 
-      Log.Info($"Successfully installed plugin {item.Name} version {item.Version}");
+      Log.Info($"Successfully installed plugin {pluginId} version {release.Version}");
       return true;
     }
     catch (Exception ex)
     {
-      Log.Error($"Failed to install plugin {item.Name}: {ex.Message}", ex);
+      Log.Error($"Failed to install plugin {pluginId}: {ex.Message}", ex);
       return false;
     }
     finally
     {
-      TryDeleteFile(pluginZipPath);
+      TryDeleteFile(packagePath);
+      TryDelete(staging);
+
+      // Whether the update succeeded, failed to load, or was rolled back, the old runtime is gone.
+      if (previousMachineTypes is not null)
+        await RefreshMonitoringAsync(pluginId, previousMachineTypes);
     }
   }
 
-  public IEnumerable<PluginRegistryItem> GetInstalledPlugins()
+  public async Task<bool> UninstallPlugin(string pluginId)
   {
-    return paths
-      .PluginDirectories()
-      .Select(PluginManifestReader.TryRead)
-      .Where(manifest => manifest != null)
-      .Cast<Integration.PluginManifest>()
-      .Select(ToRegistryItem);
-  }
+    // Directories are found by manifest id, never built from the id, so any installed id can be removed.
+    if (string.IsNullOrWhiteSpace(pluginId))
+      return false;
 
-  public async Task<bool> UninstallPlugin(string pluginName)
-  {
     try
     {
-      var installPath = Path.Combine(paths.Root, pluginName);
-      if (!Directory.Exists(installPath))
+      var directories = FindInstallDirectories(pluginId).ToList();
+      if (directories.Count == 0)
       {
-        Log.Warn($"Plugin {pluginName} not found for uninstallation.");
+        Log.Warn($"Plugin {pluginId} not found for uninstallation.");
         return false;
       }
 
-      var manifest = PluginManifestReader.TryRead(installPath);
-      if (manifest is not null)
-      {
-        await runtimeManager.UnloadAsync(manifest.Id);
-      }
+      var machineTypes = MachineTypesOf(pluginId);
+      await runtimeManager.UnloadAsync(pluginId);
+      foreach (var directory in directories)
+        TryDelete(directory);
 
-      // With the plugin unloaded the directory can go immediately; there is no longer a
-      // "fully removed on next startup" window.
-      TryDelete(installPath);
-      Log.Info($"Successfully uninstalled plugin {pluginName}");
+      await RefreshMonitoringAsync(pluginId, machineTypes);
+      Log.Info($"Successfully uninstalled plugin {pluginId}");
       return true;
     }
     catch (Exception ex)
     {
-      Log.Error($"Failed to uninstall plugin {pluginName}: {ex.Message}", ex);
+      Log.Error($"Failed to uninstall plugin {pluginId}: {ex.Message}", ex);
       return false;
     }
   }
 
   public async Task<bool> RestartPlugin(string pluginId)
   {
-    var runtime = runtimeManager.Find(pluginId);
-    if (runtime is null)
+    if (string.IsNullOrWhiteSpace(pluginId) || runtimeManager.Find(pluginId) is null)
       return false;
 
-    var directory = paths.InstallDirectory(pluginId);
+    var directory = FindInstallDirectories(pluginId).FirstOrDefault();
+    if (directory is null)
+      return false;
+
+    var machineTypes = MachineTypesOf(pluginId);
     await runtimeManager.UnloadAsync(pluginId);
 
     try
@@ -226,36 +235,192 @@ public class PluginManager(
       Log.Error($"Failed to restart plugin {pluginId}: {ex.Message}");
       return false;
     }
+    finally
+    {
+      await RefreshMonitoringAsync(pluginId, machineTypes);
+    }
   }
 
-  PluginRegistryItem ToRegistryItem(Integration.PluginManifest manifest)
+  /// <summary>
+  /// Machines served by a plugin hold providers bound to its runtime. After the runtime changes those
+  /// providers are dropped and monitoring restarts, which recreates them from the current plugin (or
+  /// leaves the machines idle when the plugin is gone).
+  /// </summary>
+  async Task RefreshMonitoringAsync(string pluginId, IReadOnlyCollection<string> previousMachineTypes)
+  {
+    try
+    {
+      providerManager.RemoveProviders(previousMachineTypes.Concat(MachineTypesOf(pluginId)));
+      await restartMonitoringChannel.Dispatch();
+    }
+    catch (Exception ex)
+    {
+      Log.Error($"Failed to refresh monitoring after changing plugin {pluginId}: {ex.Message}", ex);
+    }
+  }
+
+  IReadOnlyCollection<string> MachineTypesOf(string pluginId)
+  {
+    var runtime = runtimeManager.Find(pluginId);
+    if (runtime?.State != PluginState.Running)
+      return [];
+
+    try
+    {
+      return [.. runtime.GetMachineTypes().Select(t => t.Name)];
+    }
+    catch (Exception ex)
+    {
+      Log.Warn($"Plugin {pluginId} failed to describe its machine types: {ex.Message}");
+      return [];
+    }
+  }
+
+  /// <summary>
+  /// Moves the extracted package into <c>Plugins/&lt;id&gt;</c>. Existing copies are moved aside rather than
+  /// deleted, so if anything fails (typically a file still locked by the old plugin) they are put
+  /// back and reloaded instead of the update turning into an uninstall.
+  /// </summary>
+  async Task<string> ReplaceInstallationAsync(string pluginId, string extractPath, string backupRoot)
+  {
+    var installPath = paths.InstallDirectory(pluginId);
+    var existing = FindInstallDirectories(pluginId).ToList();
+    var movedAside = new List<(string Original, string Backup)>();
+
+    try
+    {
+      Directory.CreateDirectory(backupRoot);
+      foreach (var directory in existing)
+      {
+        var backup = Path.Combine(backupRoot, movedAside.Count.ToString());
+        Directory.Move(directory, backup);
+        movedAside.Add((directory, backup));
+      }
+
+      if (Directory.Exists(installPath))
+        throw new IOException($"{installPath} exists and does not belong to plugin {pluginId}.");
+
+      Directory.Move(extractPath, installPath);
+      return installPath;
+    }
+    catch
+    {
+      foreach (var (original, backup) in movedAside)
+      {
+        try
+        {
+          if (!Directory.Exists(original))
+            Directory.Move(backup, original);
+        }
+        catch (Exception ex)
+        {
+          Log.Error($"Could not restore {original} after a failed update of plugin {pluginId}: {ex.Message}");
+        }
+      }
+
+      if (existing.Count > 0 && Directory.Exists(existing[0]))
+      {
+        try
+        {
+          await runtimeManager.LoadDirectoryAsync(existing[0]);
+        }
+        catch (Exception ex)
+        {
+          Log.Error($"Could not reload plugin {pluginId} after a failed update: {ex.Message}");
+        }
+      }
+
+      throw;
+    }
+  }
+
+  /// <summary>
+  /// Directories holding the plugin, matched by manifest id. Older installs used the display name as
+  /// the directory, so the canonical id directory is not the only candidate.
+  /// </summary>
+  IEnumerable<string> FindInstallDirectories(string pluginId) =>
+    paths.PluginDirectories().Where(d => string.Equals(PluginManifestReader.TryRead(d)?.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+
+  PluginRegistryItem ToRegistryItem(PluginManifest manifest)
   {
     var runtime = runtimeManager.Find(manifest.Id);
     return new PluginRegistryItem(
       manifest.Id,
+      string.IsNullOrWhiteSpace(manifest.Name) ? manifest.Id : manifest.Name,
       manifest.Author ?? string.Empty,
       manifest.Description ?? string.Empty,
       manifest.GithubRepository ?? string.Empty,
       manifest.License ?? string.Empty,
       manifest.Version,
-      null,
       true,
       manifest.Version,
       false,
       false,
-      manifest.Sha256,
+      null,
       $"{manifest.Contract.Min}{(string.IsNullOrWhiteSpace(manifest.Contract.Max) ? "" : $" - {manifest.Contract.Max}")}",
       runtime?.State ?? PluginState.NotLoaded,
       runtime?.StatusMessage
     );
   }
 
-  static async Task<bool> MatchesChecksumAsync(string filePath, string expectedSha256)
+  /// <summary>
+  /// Downloads the package to <paramref name="destination"/>, enforcing the size limit, and returns its SHA-256.
+  /// </summary>
+  async Task<string> DownloadAsync(PluginRelease release, string destination)
   {
-    await using var stream = File.OpenRead(filePath);
-    var hash = await SHA256.HashDataAsync(stream);
-    var actual = Convert.ToHexString(hash).ToLowerInvariant();
-    return actual == expectedSha256.Trim().ToLowerInvariant();
+    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    await using var input = await source.OpenPackageAsync(release);
+    await using var output = new FileStream(destination, FileMode.Create, FileAccess.Write, FileShare.None);
+
+    var buffer = new byte[81920];
+    long total = 0;
+    int read;
+    while ((read = await input.ReadAsync(buffer)) > 0)
+    {
+      total += read;
+      if (total > MaxPackageBytes)
+        throw new InvalidDataException($"Plugin package exceeds the {MaxPackageBytes / (1024 * 1024)} MB limit.");
+
+      hash.AppendData(buffer, 0, read);
+      await output.WriteAsync(buffer.AsMemory(0, read));
+    }
+
+    return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+  }
+
+  /// <summary>
+  /// Extracts a package, rejecting entries that escape the destination and packages that would
+  /// expand beyond the size or entry limits.
+  /// </summary>
+  internal static void SafeExtract(string zipPath, string destination)
+  {
+    var root = Path.GetFullPath(destination).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+    Directory.CreateDirectory(root);
+
+    using var archive = ZipFile.OpenRead(zipPath);
+    if (archive.Entries.Count > MaxPackageEntries)
+      throw new InvalidDataException($"Plugin package has more than {MaxPackageEntries} entries.");
+
+    if (archive.Entries.Sum(e => e.Length) > MaxExtractedBytes)
+      throw new InvalidDataException($"Plugin package expands beyond {MaxExtractedBytes / (1024 * 1024)} MB.");
+
+    foreach (var entry in archive.Entries)
+    {
+      var entryPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+      var fullPath = Path.GetFullPath(Path.Combine(root, entryPath));
+
+      if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        throw new UnauthorizedAccessException($"Plugin package entry escapes the install directory: {entry.FullName}");
+
+      if (string.IsNullOrEmpty(entry.Name))
+      {
+        Directory.CreateDirectory(fullPath);
+        continue;
+      }
+
+      Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+      entry.ExtractToFile(fullPath, overwrite: true);
+    }
   }
 
   static void TryDelete(string directory)
@@ -281,60 +446,6 @@ public class PluginManager(
     catch (Exception ex)
     {
       Log.Warn($"Could not remove {file}: {ex.Message}");
-    }
-  }
-
-  private static void SafeExtract(string zipPath, string directory, string pluginPath)
-  {
-    var extractPath = Path.Combine(pluginPath, directory);
-    var tempExtractPath = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), directory);
-    Directory.CreateDirectory(tempExtractPath);
-    var destinationRoot =
-      Path.GetFullPath(extractPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-
-    try
-    {
-      using var archive = ZipFile.OpenRead(zipPath);
-      foreach (var entry in archive.Entries)
-      {
-        var entryPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
-        var fullPath = Path.GetFullPath(Path.Combine(tempExtractPath, entryPath));
-
-        if (!fullPath.StartsWith(destinationRoot, StringComparison.OrdinalIgnoreCase))
-        {
-          throw new UnauthorizedAccessException($"Attempted to extract outside of directory: {entry.FullName}");
-        }
-
-        if (string.IsNullOrEmpty(entry.Name))
-        {
-          Directory.CreateDirectory(fullPath);
-          continue;
-        }
-
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        entry.ExtractToFile(fullPath, overwrite: true);
-      }
-
-      if (Directory.Exists(extractPath))
-      {
-        Directory.Delete(extractPath, true);
-      }
-
-      Directory.Move(tempExtractPath, extractPath);
-    }
-    catch (Exception ex)
-    {
-      Log.Error($"Failed to extract plugin zip file {zipPath}: {ex.Message}", ex);
-      throw;
-    }
-    finally
-    {
-      TryDeleteFile(zipPath);
-
-      if (Directory.Exists(tempExtractPath))
-      {
-        Directory.Delete(tempExtractPath, true);
-      }
     }
   }
 }

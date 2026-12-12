@@ -1,10 +1,10 @@
 #!/usr/bin/env pwsh
-# Start Overseer Server and Client in development mode with plugin support
+# Start Overseer Server and Client in development mode, optionally with a mock plugin server
 
 param(
-    [switch]$SkipPlugins,
-    [switch]$SkipClient,
-    [switch]$InProcess
+    [switch]$MockPluginServer,
+    [int]$MockPluginServerPort = 9100,
+    [switch]$SkipClient
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,10 +13,19 @@ Write-Host "Starting Overseer Development Environment..." -ForegroundColor Green
 
 # Define paths
 $srcPath = $PSScriptRoot
+$repoPath = Split-Path $srcPath -Parent
 $serverPath = Join-Path $srcPath "Overseer.Server"
 $clientPath = Join-Path $srcPath "Overseer.Client"
-$pluginsRootPath = Join-Path (Split-Path (Split-Path $srcPath -Parent) -Parent) "plugins"
-$registryPath = Join-Path (Split-Path (Split-Path $srcPath -Parent) -Parent) "overseer.plugin-registry" "plugins.json"
+$devPluginServerPath = Join-Path $srcPath "Overseer.DevPluginServer"
+$pluginsRootPath = Join-Path (Split-Path $repoPath -Parent) "plugins"
+$pluginFeedPath = Join-Path (Join-Path $repoPath ".dev") "plugin-feed"
+$mockPluginServerUrl = "http://localhost:$MockPluginServerPort"
+
+# Keep in sync with PluginIdentity on the server: ids and versions become directory names and URL segments.
+$safeSegment = '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
+
+# Number of packaged versions kept per plugin in the feed.
+$feedVersionsToKeep = 3
 
 # Detect PowerShell executable
 $psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) {
@@ -28,6 +37,8 @@ elseif (Get-Command powershell -ErrorAction SilentlyContinue) {
 else {
     $PSHOME + "\powershell.exe"
 }
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 # Function to start a process in a new window
 function Start-DevProcess {
@@ -52,6 +63,138 @@ function Start-DevProcess {
     return Start-Process $psExe -ArgumentList $argList -WindowStyle Normal -PassThru
 }
 
+# Builds every local plugin checkout and publishes it into the mock plugin feed, in the same package
+# format as a GitHub release: a zip with plugin.json at its root, plus a SHA-256 the server verifies.
+function Publish-PluginFeed {
+    Write-Host ""
+    Write-Host "=== Packaging Plugins into Mock Feed ===" -ForegroundColor Cyan
+    Write-Host "Plugins source: $pluginsRootPath" -ForegroundColor DarkGray
+    Write-Host "Plugin feed:    $pluginFeedPath" -ForegroundColor DarkGray
+
+    New-Item -ItemType Directory -Path $pluginFeedPath -Force | Out-Null
+    $registry = @()
+
+    if (-not (Test-Path $pluginsRootPath)) {
+        Write-Host "Plugins directory not found at $pluginsRootPath. The feed will be empty." -ForegroundColor Yellow
+    }
+    else {
+        # Every package gets a unique prerelease version so the UI offers an update after each repackage.
+        $stamp = Get-Date -Format "yyyyMMddHHmmss"
+        $stagingRoot = Join-Path $pluginFeedPath ".staging"
+
+        foreach ($pluginDir in Get-ChildItem $pluginsRootPath -Directory) {
+            $pluginName = $pluginDir.Name
+            $pluginSrcPath = Join-Path $pluginDir.FullName "src"
+
+            if (-not (Test-Path $pluginSrcPath)) {
+                Write-Host "  Skipping $pluginName - no src directory found." -ForegroundColor Yellow
+                continue
+            }
+
+            # Find the solution file (.sln or .slnx)
+            $slnFiles = Get-ChildItem $pluginSrcPath -File | Where-Object { $_.Extension -in '.sln', '.slnx' }
+            if ($slnFiles.Count -eq 0) {
+                Write-Host "  Skipping $pluginName - no solution file found in src." -ForegroundColor Yellow
+                continue
+            }
+
+            # Find plugin projects (exclude test projects)
+            $pluginProjects = @(Get-ChildItem $pluginSrcPath -Filter "*.csproj" -Recurse |
+                Where-Object { $_.Name -notmatch 'Tests?' -and $_.Directory.Name -notmatch 'Tests?' })
+
+            if ($pluginProjects.Count -eq 0) {
+                Write-Host "  Skipping $pluginName - no plugin project found." -ForegroundColor Yellow
+                continue
+            }
+
+            # A v2 manifest must name the entry assembly and entry type, which cannot be guessed reliably
+            # from here, so a plugin without one is skipped rather than packaged with a manifest the host
+            # would reject at load time with a more confusing error.
+            $manifestPath = @(
+                (Join-Path $pluginDir.FullName "plugin.json"),
+                (Join-Path $pluginSrcPath "plugin.json"),
+                (Join-Path $pluginProjects[0].DirectoryName "plugin.json")
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+
+            if (-not $manifestPath) {
+                Write-Host "  Skipping $pluginName - no plugin.json. Add one at $($pluginDir.FullName)\plugin.json with id, version, entry, entryType and contract." -ForegroundColor Red
+                continue
+            }
+
+            $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+            if ($manifest.id -notmatch $safeSegment) {
+                Write-Host "  Skipping $pluginName - plugin.json has a missing or invalid id '$($manifest.id)'." -ForegroundColor Red
+                continue
+            }
+
+            $pluginId = $manifest.id
+            $baseVersion = ("$($manifest.version)" -split '[-+]')[0]
+            if (-not $baseVersion) { $baseVersion = "0.0.0" }
+            $version = "$baseVersion-dev.$stamp"
+            $manifest | Add-Member -NotePropertyName version -NotePropertyValue $version -Force
+
+            $stagePath = Join-Path $stagingRoot $pluginId
+            if (Test-Path $stagePath) { Remove-Item $stagePath -Recurse -Force }
+
+            $failed = $false
+            foreach ($proj in $pluginProjects) {
+                Write-Host "  Building plugin: $pluginId ($($proj.Name))..." -ForegroundColor Yellow
+                dotnet publish $proj.FullName `
+                    --configuration Debug `
+                    --output $stagePath `
+                    --no-self-contained `
+                    --nologo -v q
+
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Host "  Plugin build failed: $pluginId" -ForegroundColor Red
+                    $failed = $true
+                    break
+                }
+            }
+            if ($failed) { continue }
+
+            [System.IO.File]::WriteAllText((Join-Path $stagePath "plugin.json"), ($manifest | ConvertTo-Json -Depth 10))
+
+            $pluginFeedDir = Join-Path $pluginFeedPath $pluginId
+            $versionDir = Join-Path $pluginFeedDir $version
+            New-Item -ItemType Directory -Path $versionDir -Force | Out-Null
+            $packagePath = Join-Path $versionDir "package.zip"
+            [System.IO.Compression.ZipFile]::CreateFromDirectory($stagePath, $packagePath)
+
+            $sha256 = (Get-FileHash $packagePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText(
+                (Join-Path $pluginFeedDir "latest.json"),
+                ([ordered]@{ version = $version; sha256 = $sha256 } | ConvertTo-Json)
+            )
+
+            Get-ChildItem $pluginFeedDir -Directory |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -Skip $feedVersionsToKeep |
+            Remove-Item -Recurse -Force
+
+            $contract = "$($manifest.contract.min)"
+            if ($manifest.contract.max) { $contract += " - $($manifest.contract.max)" }
+
+            $registry += [ordered]@{
+                id               = $pluginId
+                name             = $manifest.name
+                author           = $manifest.author
+                description      = $manifest.description
+                license          = $manifest.license
+                githubRepository = $manifest.githubRepository
+                contract         = $contract
+            }
+
+            Write-Host "  Packaged $pluginId $version" -ForegroundColor Green
+        }
+
+        if (Test-Path $stagingRoot) { Remove-Item $stagingRoot -Recurse -Force }
+    }
+
+    [System.IO.File]::WriteAllText((Join-Path $pluginFeedPath "registry.json"), (ConvertTo-Json -InputObject @($registry) -Depth 5))
+    Write-Host "Plugin feed contains $($registry.Count) plugin(s)." -ForegroundColor Cyan
+}
+
 # Step 1: Build the server
 Write-Host ""
 Write-Host "=== Building Overseer Server ===" -ForegroundColor Cyan
@@ -69,7 +212,7 @@ finally {
 }
 
 # Determine the server bin output directory (find the net* TFM folder)
-$serverBinBase = Join-Path $serverPath "bin" "Debug"
+$serverBinBase = Join-Path (Join-Path $serverPath "bin") "Debug"
 $serverBinPath = Get-ChildItem $serverBinBase -Directory |
 Where-Object { $_.Name -match '^net\d' } |
 Sort-Object Name -Descending |
@@ -83,147 +226,41 @@ Write-Host "Server output: $serverBinPath" -ForegroundColor DarkGray
 
 # Step 1b: Publish the plugin host next to the server.
 #
-# Plugins now run in their own process by default, and the supervisor looks for the host executable
-# beside the server assembly (or in an Overseer.PluginHost subfolder). Without this step every plugin
-# would fail to load with "Could not find Overseer.PluginHost.exe".
-if (-not $InProcess) {
+# Plugins run in their own process, and the supervisor looks for the host executable beside the
+# server assembly (or in an Overseer.PluginHost subfolder). Without this step every plugin would fail
+# to load with "Could not find Overseer.PluginHost.exe".
+Write-Host ""
+Write-Host "=== Publishing Plugin Host ===" -ForegroundColor Cyan
+$pluginHostPath = Join-Path $srcPath "Overseer.PluginHost"
+$pluginHostOutput = Join-Path $serverBinPath "Overseer.PluginHost"
+
+dotnet publish (Join-Path $pluginHostPath "Overseer.PluginHost.csproj") `
+    --configuration Debug `
+    --output $pluginHostOutput `
+    --nologo -v q
+
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Plugin host build failed!" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host "Plugin host output: $pluginHostOutput" -ForegroundColor DarkGray
+
+# Step 2: Package plugins and build the mock plugin server
+if ($MockPluginServer) {
+    Publish-PluginFeed
+
     Write-Host ""
-    Write-Host "=== Publishing Plugin Host ===" -ForegroundColor Cyan
-    $pluginHostPath = Join-Path $srcPath "Overseer.PluginHost"
-    $pluginHostOutput = Join-Path $serverBinPath "Overseer.PluginHost"
-
-    dotnet publish (Join-Path $pluginHostPath "Overseer.PluginHost.csproj") `
-        --configuration Debug `
-        --output $pluginHostOutput `
-        --nologo -v q
-
+    Write-Host "=== Building Mock Plugin Server ===" -ForegroundColor Cyan
+    dotnet build (Join-Path $devPluginServerPath "Overseer.DevPluginServer.csproj") --configuration Debug --nologo -v q
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "Plugin host build failed!" -ForegroundColor Red
+        Write-Host "Mock plugin server build failed!" -ForegroundColor Red
         exit 1
     }
-
-    Write-Host "Plugin host output: $pluginHostOutput" -ForegroundColor DarkGray
 }
 else {
     Write-Host ""
-    Write-Host "Plugin host skipped (-InProcess): plugins load into the server process." -ForegroundColor Yellow
-}
-
-# Step 2: Build and publish plugins
-if (-not $SkipPlugins) {
-    $pluginsOutputPath = Join-Path $serverBinPath "Plugins"
-
-    Write-Host ""
-    Write-Host "=== Building and Publishing Plugins ===" -ForegroundColor Cyan
-    Write-Host "Plugins source: $pluginsRootPath" -ForegroundColor DarkGray
-    Write-Host "Plugins output: $pluginsOutputPath" -ForegroundColor DarkGray
-
-    if (-not (Test-Path $pluginsRootPath)) {
-        Write-Host "Plugins directory not found at $pluginsRootPath. Skipping plugin build." -ForegroundColor Yellow
-    }
-    else {
-        # Load plugin registry for metadata generation
-        $registryItems = @()
-        if (Test-Path $registryPath) {
-            $registryItems = Get-Content $registryPath -Raw | ConvertFrom-Json
-        }
-
-        # Clean existing plugins output
-        if (Test-Path $pluginsOutputPath) {
-            Remove-Item $pluginsOutputPath -Recurse -Force
-        }
-        New-Item -ItemType Directory -Path $pluginsOutputPath -Force | Out-Null
-
-        $pluginDirs = Get-ChildItem $pluginsRootPath -Directory
-        foreach ($pluginDir in $pluginDirs) {
-            $pluginName = $pluginDir.Name
-            $pluginSrcPath = Join-Path $pluginDir.FullName "src"
-
-            if (-not (Test-Path $pluginSrcPath)) {
-                Write-Host "  Skipping $pluginName - no src directory found." -ForegroundColor Yellow
-                continue
-            }
-
-            # Find the solution file (.sln or .slnx)
-            $slnFiles = Get-ChildItem $pluginSrcPath -File | Where-Object { $_.Extension -in '.sln', '.slnx' }
-            if ($slnFiles.Count -eq 0) {
-                Write-Host "  Skipping $pluginName - no solution file found in src." -ForegroundColor Yellow
-                continue
-            }
-
-            # Find plugin projects (exclude test projects)
-            $pluginProjects = Get-ChildItem $pluginSrcPath -Filter "*.csproj" -Recurse |
-            Where-Object { $_.Name -notmatch 'Tests?' -and $_.Directory.Name -notmatch 'Tests?' }
-
-            if ($pluginProjects.Count -eq 0) {
-                Write-Host "  Skipping $pluginName - no plugin project found." -ForegroundColor Yellow
-                continue
-            }
-
-            foreach ($proj in $pluginProjects) {
-                $pluginOutputDir = Join-Path $pluginsOutputPath $pluginName
-
-                Write-Host "  Building plugin: $pluginName ($($proj.Name))..." -ForegroundColor Yellow
-
-                dotnet publish $proj.FullName `
-                    --configuration Debug `
-                    --output $pluginOutputDir `
-                    --no-self-contained
-
-                if ($LASTEXITCODE -ne 0) {
-                    Write-Host "  Plugin build failed: $pluginName" -ForegroundColor Red
-                    continue
-                }
-
-                # Generate plugin.json metadata if not already present
-                $metadataOutputPath = Join-Path $pluginOutputDir "plugin.json"
-                if (-not (Test-Path $metadataOutputPath)) {
-                    # Check for existing plugin.json in the plugin repo
-                    $existingMetadata = @(
-                        (Join-Path $pluginDir.FullName "plugin.json"),
-                        (Join-Path $pluginSrcPath "plugin.json"),
-                        (Join-Path $proj.DirectoryName "plugin.json")
-                    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-
-                    if ($existingMetadata) {
-                        Copy-Item $existingMetadata -Destination $metadataOutputPath -Force
-                    }
-                    else {
-                        # A v2 manifest must name the entry assembly and entry type, which cannot be
-                        # guessed reliably from here, so refuse rather than write a manifest the host
-                        # would reject at load time with a more confusing error.
-                        Write-Host "  $pluginName has no plugin.json. Add one at $($pluginDir.FullName)\plugin.json with id, version, entry, entryType and contract." -ForegroundColor Red
-                        Remove-Item $pluginOutputDir -Recurse -Force -ErrorAction SilentlyContinue
-                        continue
-                    }
-                }
-
-                Write-Host "  Published $pluginName" -ForegroundColor Green
-            }
-        }
-
-        # Summary
-        Write-Host ""
-        Write-Host "Plugins published:" -ForegroundColor Cyan
-        $publishedPlugins = Get-ChildItem $pluginsOutputPath -Directory -ErrorAction SilentlyContinue
-        if ($publishedPlugins) {
-            foreach ($p in $publishedPlugins) {
-                $dlls = Get-ChildItem $p.FullName -Filter "Overseer.*.dll" |
-                Where-Object { $_.Name -ne "Overseer.Server.Integration.dll" }
-                $hasMetadata = Test-Path (Join-Path $p.FullName "plugin.json")
-                $status = if ($dlls -and $hasMetadata) { "[OK]" } elseif ($dlls) { "[Missing metadata]" } else { "[Missing DLL]" }
-                $color = if ($status -eq "[OK]") { "Green" } else { "Yellow" }
-                Write-Host "  $($p.Name) $status" -ForegroundColor $color
-            }
-        }
-        else {
-            Write-Host "  No plugins published." -ForegroundColor Yellow
-        }
-    }
-}
-else {
-    Write-Host ""
-    Write-Host "Skipping plugin build (-SkipPlugins)" -ForegroundColor Yellow
+    Write-Host "Mock plugin server not enabled: plugins are installed from the public GitHub registry." -ForegroundColor Yellow
 }
 
 # Step 3: Start applications
@@ -232,12 +269,42 @@ Write-Host "=== Starting Applications ===" -ForegroundColor Cyan
 
 $serverProcess = $null
 $clientProcess = $null
+$mockServerProcess = $null
+
+function Start-MockPluginServer {
+    if (-not $MockPluginServer) { return }
+
+    Write-Host "Starting Mock Plugin Server..." -ForegroundColor Yellow
+    $script:mockServerProcess = Start-DevProcess -Title "Overseer Mock Plugin Server" `
+        -WorkingDirectory $devPluginServerPath `
+        -Command "dotnet" `
+        -Arguments @("run", "--no-build", "--", "--feed", "'$pluginFeedPath'", "--urls", $mockPluginServerUrl)
+
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            Invoke-WebRequest "$mockPluginServerUrl/health" -UseBasicParsing -TimeoutSec 2 | Out-Null
+            Write-Host "Mock plugin server is up at $mockPluginServerUrl" -ForegroundColor Green
+            return
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+
+    Write-Host "Mock plugin server did not respond at $mockPluginServerUrl/health; check its window." -ForegroundColor Red
+}
 
 function Start-Server {
     Write-Host "Starting Server..." -ForegroundColor Yellow
 
-    # Load plugins into the server process so breakpoints and profilers attach normally.
-    $serverEnv = if ($InProcess) { @{ OVERSEER_PLUGIN_HOST = "in-process" } } else { @{} }
+    # The server only honours the Dev source in the Development environment.
+    $serverEnv = if ($MockPluginServer) {
+        @{ Plugins__Source = "Dev"; Plugins__SourceUrl = $mockPluginServerUrl }
+    }
+    else {
+        @{}
+    }
 
     $script:serverProcess = Start-DevProcess -Title "Overseer Server" `
         -WorkingDirectory $serverPath `
@@ -266,6 +333,7 @@ function Stop-DevProcess {
     }
 }
 
+Start-MockPluginServer
 Start-Server
 Start-Sleep -Seconds 2
 Start-Client
@@ -276,15 +344,16 @@ Write-Host "  Server: dotnet watch (port 9000)" -ForegroundColor Cyan
 if (-not $SkipClient) {
     Write-Host "  Client: npm start (port 4200)" -ForegroundColor Cyan
 }
-Write-Host "  Plugins: $serverBinPath\Plugins" -ForegroundColor Cyan
-if ($InProcess) {
-    Write-Host "  Mode: in-process (plugins run inside the server; debuggable, no crash isolation)" -ForegroundColor Cyan
+if ($MockPluginServer) {
+    Write-Host "  Plugin source: mock plugin server at $mockPluginServerUrl" -ForegroundColor Cyan
+    Write-Host "  Plugin feed: $pluginFeedPath" -ForegroundColor Cyan
 }
 else {
-    Write-Host "  Mode: out-of-process (one Overseer.PluginHost process per plugin)" -ForegroundColor Cyan
+    Write-Host "  Plugin source: GitHub (public registry)" -ForegroundColor Cyan
 }
+Write-Host "  Installed plugins: $serverBinPath\Plugins (manage them from the Plugins page)" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "Commands: [rb] restart backend  [rf] restart frontend  [ra] restart all  [sb] stop backend  [sf] stop frontend  [q] quit  [?] help" -ForegroundColor DarkCyan
+Write-Host "Commands: [rb] restart backend  [rf] restart frontend  [ra] restart all  [sb] stop backend  [sf] stop frontend  [rp] repackage plugins  [rm] restart mock plugin server  [q] quit  [?] help" -ForegroundColor DarkCyan
 Write-Host ""
 
 :mainLoop while ($true) {
@@ -320,9 +389,30 @@ Write-Host ""
                 Write-Host "Client stopped." -ForegroundColor Green
             }
         }
+        { $_ -in 'rp', 'repackage', 'repackage plugins' } {
+            if (-not $MockPluginServer) {
+                Write-Host "Repackaging needs the mock plugin server (-MockPluginServer)." -ForegroundColor Yellow
+            }
+            else {
+                # The mock server reads the feed per request, so no restart is needed.
+                Publish-PluginFeed
+                Write-Host "Plugins repackaged. Refresh the Plugins page and update them from the UI." -ForegroundColor Green
+            }
+        }
+        { $_ -in 'rm', 'restart mock', 'restart mock server' } {
+            if (-not $MockPluginServer) {
+                Write-Host "The mock plugin server is not enabled (-MockPluginServer)." -ForegroundColor Yellow
+            }
+            else {
+                Stop-DevProcess -Process $mockServerProcess -Name "Mock Plugin Server"
+                Start-MockPluginServer
+            }
+        }
         { $_ -in 'ra', 'restart all', 'restart' } {
             Stop-DevProcess -Process $serverProcess -Name "Server"
             Stop-DevProcess -Process $clientProcess -Name "Client"
+            Stop-DevProcess -Process $mockServerProcess -Name "Mock Plugin Server"
+            Start-MockPluginServer
             Start-Server
             Start-Sleep -Seconds 2
             Start-Client
@@ -332,6 +422,7 @@ Write-Host ""
             Write-Host "Stopping all processes..." -ForegroundColor Yellow
             Stop-DevProcess -Process $serverProcess -Name "Server"
             Stop-DevProcess -Process $clientProcess -Name "Client"
+            Stop-DevProcess -Process $mockServerProcess -Name "Mock Plugin Server"
             Write-Host "Goodbye!" -ForegroundColor Green
             break mainLoop
         }
@@ -340,9 +431,11 @@ Write-Host ""
             Write-Host "Available commands:" -ForegroundColor Cyan
             Write-Host "  rb, restart backend   - Restart the .NET server" -ForegroundColor White
             Write-Host "  rf, restart frontend  - Restart the Angular client" -ForegroundColor White
-            Write-Host "  ra, restart all       - Restart both server and client" -ForegroundColor White
+            Write-Host "  ra, restart all       - Restart the server, client and mock plugin server" -ForegroundColor White
             Write-Host "  sb, stop backend      - Stop the .NET server" -ForegroundColor White
             Write-Host "  sf, stop frontend     - Stop the Angular client" -ForegroundColor White
+            Write-Host "  rp, repackage         - Rebuild local plugins into the mock feed (-MockPluginServer)" -ForegroundColor White
+            Write-Host "  rm, restart mock      - Restart the mock plugin server (-MockPluginServer)" -ForegroundColor White
             Write-Host "  q, quit, exit         - Stop all processes and exit" -ForegroundColor White
             Write-Host "  ?, help               - Show this help" -ForegroundColor White
             Write-Host ""

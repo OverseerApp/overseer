@@ -1,8 +1,11 @@
+using System.Text.Json.Serialization;
+
 namespace Overseer.Server.Plugins;
 
 /// <summary>
 /// Lifecycle state of a loaded plugin.
 /// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<PluginState>))]
 public enum PluginState
 {
   /// <summary>

@@ -3,8 +3,8 @@ using Overseer.Server.Integration;
 namespace Overseer.Server.Plugins;
 
 /// <summary>
-/// Decides how a plugin directory is hosted. The default gives every plugin its own process; the
-/// in-process runtime remains available for tests and for hosts that cannot spawn processes.
+/// Creates the runtime for a plugin directory. Every plugin runs in its own process; the seam exists
+/// so tests can substitute a runtime.
 /// </summary>
 public interface IPluginRuntimeFactory
 {
@@ -26,12 +26,4 @@ public sealed class OutOfProcessPluginRuntimeFactory(
 
     return new OutOfProcessPluginRuntime(pluginDirectory, settings, certificateNotifier);
   }
-}
-
-/// <summary>
-/// Loads plugin assemblies into the server process. Fastest, but a crash takes the server down with it.
-/// </summary>
-public sealed class InProcessPluginRuntimeFactory(IPluginContextProvider contextProvider) : IPluginRuntimeFactory
-{
-  public IPluginRuntime Create(string pluginDirectory) => new InProcessPluginRuntime(pluginDirectory, contextProvider);
 }

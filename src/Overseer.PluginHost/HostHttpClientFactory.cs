@@ -8,7 +8,7 @@ namespace Overseer.PluginHost;
 /// <summary>
 /// Builds the outbound HTTP clients plugins use. Printers commonly serve self-signed certificates,
 /// so validation is delegated to the server: an untrusted certificate is reported over the pipe and
-/// the server's exclusion policy (the same one the in-process host used) decides whether to accept it.
+/// the server's certificate exclusion policy decides whether to accept it.
 ///
 /// This must live in the host process because certificate validation happens where the request is
 /// made, and providers now make their requests here rather than in the server.
