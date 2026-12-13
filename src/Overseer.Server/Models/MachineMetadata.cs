@@ -1,4 +1,3 @@
-using System.Text.Json.Serialization;
 using Overseer.Server.Integration.Machines;
 
 namespace Overseer.Server.Models;
@@ -9,7 +8,6 @@ public class MachineMetadata
 
   public string? DisplayName { get; set; }
 
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public MachinePropertyDisplayType DisplayType { get; set; }
 
   public string? Description { get; set; }

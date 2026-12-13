@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace Overseer.Server.Models;
 
 public enum InitializationState
@@ -27,7 +25,6 @@ public enum InitializationState
 
 public class InitializationStatus
 {
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public InitializationState State { get; set; }
 
   public UserDisplay? User { get; set; }

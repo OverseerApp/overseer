@@ -1,7 +1,9 @@
 using System.CommandLine;
+using System.Text.Json.Serialization;
 using LiteDB;
 using log4net.Config;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.FileProviders;
 using Overseer.Server;
 using Overseer.Server.Api;
@@ -62,7 +64,22 @@ builder.Services.AddOutputCache(options =>
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
-builder.Services.AddSignalR();
+
+// The client models enums as string unions, so every enum leaves the server by name. Registering the
+// converter here covers enums that carry no [JsonConverter] attribute, including those defined in
+// the integration package. Numbers are still accepted on input.
+builder.Services.Configure<JsonOptions>(options =>
+{  
+  options.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+  options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
+  options.SerializerOptions.WriteIndented = false;
+});
+builder.Services.AddSignalR().AddJsonProtocol(options =>
+  {
+    options.PayloadSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
+    options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+    options.PayloadSerializerOptions.WriteIndented = false;
+  });
 
 var isDev = builder.Environment.IsDevelopment();
 if (isDev)

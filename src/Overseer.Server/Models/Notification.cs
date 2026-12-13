@@ -16,7 +16,6 @@ public abstract class Notification
 {
   public int Id { get; set; }
 
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public abstract NotificationType NotificationType { get; }
 
   public long Timestamp { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -37,10 +36,8 @@ public enum JobNotificationType
 
 public class JobNotification : Notification
 {
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public override NotificationType NotificationType => NotificationType.Job;
 
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public virtual JobNotificationType Type { get; set; }
 
   public int MachineId { get; set; }
@@ -52,7 +49,6 @@ public class JobNotification : Notification
 
 public class JobFailureNotification : JobNotification
 {
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public override NotificationType NotificationType => NotificationType.JobFailure;
 
   public JobFailureAnalysisResult? AnalysisResult { get; set; }
@@ -61,6 +57,5 @@ public class JobFailureNotification : JobNotification
 
   public bool JobCancelled { get; set; }
 
-  [JsonConverter(typeof(JsonStringEnumConverter))]
   public override JobNotificationType Type => JobNotificationType.JobError;
 }

@@ -111,20 +111,22 @@ cd src
 
 **What the script does:**
 
-1. Builds the .NET server (`dotnet build --configuration Debug`)
-2. Publishes `Overseer.PluginHost` into `bin/Debug/<tfm>/Overseer.PluginHost/` so the server can
+1. Packs the local `overseer.integration` checkout into the workspace feed, when it is present (see
+   [Working on the integration contract](#working-on-the-integration-contract))
+2. Builds the .NET server (`dotnet build --configuration Debug`)
+3. Publishes `Overseer.PluginHost` into `bin/Debug/<tfm>/Overseer.PluginHost/` so the server can
    launch plugin processes
-3. With `-MockPluginServer`:
+4. With `-MockPluginServer`:
    - builds each plugin from the sibling `plugins/` directory and packages it into
      `.dev/plugin-feed/` the same way a GitHub release is packaged (a zip with `plugin.json` at the
      root) and records its SHA-256. Each package gets a `<version>-dev.<timestamp>` version so the
      UI offers an update every time you repackage. A plugin without a manifest is reported and skipped
    - starts `Overseer.DevPluginServer` in its own window to serve that feed
    - starts the server with `Plugins__Source=Dev` and `Plugins__SourceUrl=http://localhost:<port>`
-4. Without `-MockPluginServer`, the server uses the public GitHub registry, as in production
-5. Opens the server in a new window running `dotnet watch --Environment=Development`
-6. Opens the client in a new window running `npm start`
-7. Stays open at an `overseer>` interactive prompt for process management
+5. Without `-MockPluginServer`, the server uses the public GitHub registry, as in production
+6. Opens the server in a new window running `dotnet watch --Environment=Development`
+7. Opens the client in a new window running `npm start`
+8. Stays open at an `overseer>` interactive prompt for process management
 
 Plugins are not copied into the server any more: install, update and uninstall them from the
 Plugins page, exactly as a user would.
@@ -142,6 +144,26 @@ Plugins page, exactly as a user would.
 | `rm`, `restart mock`                 | Restart the mock plugin server                                    |
 | `q`, `quit`, `exit`                  | Stop all processes and exit                                       |
 | `?`, `help`                          | Show command reference                                            |
+
+#### Working on the integration contract
+
+`Overseer.Server.Integration` lives in its own repository and is consumed as a NuGet package, so a
+clone of this repository alone builds against the published package. When `overseer.integration` is
+checked out next to this repository, `start-dev.ps1` builds against its source instead:
+
+- it packs the source as `<version>-dev.<timestamp>` into `<workspace>/.feed/` and records that
+  version in `.feed/Overseer.Server.Integration.version`. The source is hashed, so an unchanged
+  contract reuses the last version instead of forcing a full rebuild
+- on first run it creates `<workspace>/nuget.config` (adds `.feed` as a package source) and
+  `<workspace>/Directory.Build.targets` (points every `Overseer.Server.Integration` reference at the
+  recorded version). They sit above the repositories, so they apply to the server, the plugin host,
+  the tests and the plugins without any project changes, and they are never committed
+
+IDE builds use the recorded version too. The contract is only repacked when the script starts, so
+after changing it quit (`q`) and rerun the script; this keeps the server, plugin host and plugins on
+the same contract. Delete `.feed/Overseer.Server.Integration.version` to build against the versions
+the projects reference. Before this repository depends on a contract change, publish it to nuget.org
+(for example as `2.0.0-rc.N`) and update the references, or a fresh clone will not restore.
 
 #### Manual Startup
 

@@ -1,5 +1,4 @@
-﻿using System.Text.Json.Serialization;
-using Overseer.Server.Data;
+﻿using Overseer.Server.Data;
 
 namespace Overseer.Server.Models
 {
@@ -27,7 +26,6 @@ namespace Overseer.Server.Models
 
     public DateTime? LastLogin { get; set; }
 
-    [JsonConverter(typeof(JsonStringEnumConverter))]
     public AccessLevel AccessLevel { get; set; }
   }
 
@@ -50,7 +48,6 @@ namespace Overseer.Server.Models
     public DateTime? LastLogin { get; set; }
     public int? SessionLifetime { get; set; }
 
-    [JsonConverter(typeof(JsonStringEnumConverter))]
     public AccessLevel AccessLevel { get; set; }
 
     public string? PreauthenticatedToken { get; set; }

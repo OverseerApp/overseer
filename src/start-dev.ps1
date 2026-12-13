@@ -22,6 +22,17 @@ $pluginsRootPath = Join-Path (Split-Path $repoPath -Parent) "plugins"
 $pluginFeedPath = Join-Path (Join-Path $repoPath ".dev") "plugin-feed"
 $mockPluginServerUrl = "http://localhost:$MockPluginServerPort"
 
+# The integration contract is a separate repository. When it is checked out next to this one, its
+# local source is packed into a workspace-level feed so every project builds against it.
+$workspaceRoot = Split-Path $repoPath -Parent
+$integrationProjectPath = Join-Path $workspaceRoot "overseer.integration\src\Overseer.Server.Integration\Overseer.Server.Integration.csproj"
+$integrationFeedPath = Join-Path $workspaceRoot ".feed"
+$integrationVersionFile = Join-Path $integrationFeedPath "Overseer.Server.Integration.version"
+$integrationHashFile = Join-Path $integrationFeedPath "Overseer.Server.Integration.hash"
+
+# Number of local integration packages kept in the workspace feed.
+$integrationVersionsToKeep = 5
+
 # Keep in sync with PluginIdentity on the server: ids and versions become directory names and URL segments.
 $safeSegment = '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'
 
@@ -195,6 +206,111 @@ function Publish-PluginFeed {
     [System.IO.File]::WriteAllText((Join-Path $pluginFeedPath "registry.json"), (ConvertTo-Json -InputObject @($registry) -Depth 5))
     Write-Host "Plugin feed contains $($registry.Count) plugin(s)." -ForegroundColor Cyan
 }
+
+# Packs the local overseer.integration checkout as a "<version>-dev.<timestamp>" prerelease into the
+# workspace feed and records that version. The workspace-level Directory.Build.targets then points
+# every Overseer.Server.Integration reference (server, plugin host, tests and plugins) at it, so
+# contract changes take effect without publishing to nuget.org. A new version is only produced when
+# the source changed, because each new version forces a full restore and rebuild of everything.
+function Update-IntegrationPackage {
+    Write-Host ""
+    Write-Host "=== Updating Integration Package ===" -ForegroundColor Cyan
+
+    if (-not (Test-Path $integrationProjectPath)) {
+        Write-Host "overseer.integration is not checked out next to this repository; using the referenced NuGet package." -ForegroundColor Yellow
+        return
+    }
+
+    Initialize-WorkspaceIntegrationFiles
+
+    $integrationSrc = Split-Path $integrationProjectPath -Parent
+    $sourceFiles = Get-ChildItem $integrationSrc -Recurse -File |
+    Where-Object { $_.FullName -notmatch '\\(bin|obj)\\' } |
+    Sort-Object FullName
+    $hashInput = ($sourceFiles | ForEach-Object { "$($_.FullName.Substring($integrationSrc.Length))|$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)" }) -join "`n"
+    $sourceHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($hashInput)))
+
+    $currentVersion = if (Test-Path $integrationVersionFile) { (Get-Content $integrationVersionFile -Raw).Trim() } else { $null }
+    $currentHash = if (Test-Path $integrationHashFile) { (Get-Content $integrationHashFile -Raw).Trim() } else { $null }
+    $currentPackage = if ($currentVersion) { Join-Path $integrationFeedPath "Overseer.Server.Integration.$currentVersion.nupkg" } else { $null }
+
+    if ($currentVersion -and $currentHash -eq $sourceHash -and (Test-Path $currentPackage)) {
+        Write-Host "Integration source unchanged; using $currentVersion" -ForegroundColor Green
+        return
+    }
+
+    $baseVersion = ([regex]::Match((Get-Content $integrationProjectPath -Raw), '<Version>([^<]+)</Version>').Groups[1].Value -split '[-+]')[0]
+    if (-not $baseVersion) { $baseVersion = "0.0.0" }
+    $version = "$baseVersion-dev.$(Get-Date -Format 'yyyyMMddHHmmss')"
+
+    # Embedded symbols let the debugger step into contract code from the server and plugins.
+    dotnet pack $integrationProjectPath `
+        --configuration Debug `
+        --output $integrationFeedPath `
+        -p:Version=$version `
+        -p:DebugType=embedded `
+        --nologo -v q
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Integration package build failed!" -ForegroundColor Red
+        exit 1
+    }
+
+    [IO.File]::WriteAllText($integrationVersionFile, $version)
+    [IO.File]::WriteAllText($integrationHashFile, $sourceHash)
+
+    Get-ChildItem $integrationFeedPath -Filter "Overseer.Server.Integration.*-dev.*.nupkg" |
+    Sort-Object Name -Descending |
+    Select-Object -Skip $integrationVersionsToKeep |
+    Remove-Item -Force
+
+    Write-Host "Packed Overseer.Server.Integration $version" -ForegroundColor Green
+}
+
+# Creates the workspace-level files that wire the local feed into every repository's build. They live
+# above the repositories, so they are never committed and a standalone clone is unaffected.
+function Initialize-WorkspaceIntegrationFiles {
+    New-Item -ItemType Directory -Path $integrationFeedPath -Force | Out-Null
+
+    $nugetConfigPath = Join-Path $workspaceRoot "nuget.config"
+    if (-not (Test-Path $nugetConfigPath)) {
+        [IO.File]::WriteAllText($nugetConfigPath, @'
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Local development only (created by overseer/src/start-dev.ps1). Not part of any repository. -->
+<configuration>
+  <packageSources>
+    <add key="overseer-local" value=".feed" />
+  </packageSources>
+</configuration>
+'@)
+        Write-Host "Created $nugetConfigPath" -ForegroundColor DarkGray
+    }
+
+    $targetsPath = Join-Path $workspaceRoot "Directory.Build.targets"
+    if (-not (Test-Path $targetsPath)) {
+        [IO.File]::WriteAllText($targetsPath, @'
+<Project>
+  <!--
+    Local development only (created by overseer/src/start-dev.ps1). Not part of any repository.
+    Points every Overseer.Server.Integration reference in the workspace at the version start-dev.ps1
+    last packed from the local overseer.integration checkout. Delete .feed/Overseer.Server.Integration.version
+    to build against the versions the projects reference instead.
+  -->
+  <PropertyGroup>
+    <OverseerIntegrationVersionFile>$(MSBuildThisFileDirectory).feed\Overseer.Server.Integration.version</OverseerIntegrationVersionFile>
+    <OverseerIntegrationLocalVersion Condition="Exists('$(OverseerIntegrationVersionFile)')">$([System.IO.File]::ReadAllText('$(OverseerIntegrationVersionFile)').Trim())</OverseerIntegrationLocalVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OverseerIntegrationLocalVersion)' != ''">
+    <PackageReference Update="Overseer.Server.Integration" Version="$(OverseerIntegrationLocalVersion)" />
+  </ItemGroup>
+</Project>
+'@)
+        Write-Host "Created $targetsPath" -ForegroundColor DarkGray
+    }
+}
+
+# Step 0: Build the integration contract from source so everything below compiles against it.
+Update-IntegrationPackage
 
 # Step 1: Build the server
 Write-Host ""
