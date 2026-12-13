@@ -26,7 +26,9 @@ namespace Overseer.Server.Api
           if (isAuthenticated && int.TryParse(userIdClaim, out var userId))
           {
             var user = userManager.GetUser(userId);
-            if (user is not null)
+            // A default id means the stored document was never assigned a real id, so the account
+            // can't be used. Fall through to the unauthorized response instead of returning it.
+            if (user is not null && user.Id != 0)
             {
               if (initializationStatus.State != InitializationState.Initialized)
               {

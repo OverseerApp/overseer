@@ -21,6 +21,9 @@ if (!UpdateManager.Update())
 Mappers.RegisterMappers();
 
 using var context = new LiteDataContext();
+// LiteDB builds entity mappers lazily and is not safe to do so concurrently, so build them all now
+// while the process is still single threaded.
+LiteMapperWarmup.WarmUp();
 var values = context.ValueStore();
 var settings = values.GetOrPut(() => new ApplicationSettings());
 var portOption = new Option<int?>("--port") { Description = "The local port Overseer will listen on." };

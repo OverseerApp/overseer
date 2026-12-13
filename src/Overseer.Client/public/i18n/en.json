@@ -238,6 +238,7 @@
   },
   "errors": {
     "invalid_username_or_password": "Invalid Username or Password",
+    "invalid_user": "This user account is invalid and needs to be recreated",
     "unknown_exception": "An Unknown Error Occurred",
     "certificate_exception": "Untrusted Certificate Detected",
     "octoprint_invalid_key": "Octoprint refused the connection because the provided API Key is invalid",

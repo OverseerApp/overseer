@@ -43,8 +43,13 @@ export class AuthenticationService {
   }
 
   checkLogin(): Observable<boolean> {
+    // Ids are assigned by the database and start at 1, so a missing or non-positive id means the
+    // server handed back an unusable user. Treat it as a failure instead of silently cancelling
+    // navigation with no feedback.
+    const isValidUser = (user: User | undefined): user is User => !!user && !!user.id && user.id > 0;
+
     const setUser = (user: User | undefined) => {
-      if (user && user.id) {
+      if (isValidUser(user)) {
         const currentUser = this.activeUser();
         if (!currentUser || JSON.stringify(currentUser) !== JSON.stringify(user)) {
           this.activeUser.set(user);
@@ -55,8 +60,14 @@ export class AuthenticationService {
     return this.http.get<User>(this.getEndpoint()).pipe(
       tap((user) => setUser(user)),
       map((result) => {
-        console.log('User is authenticated', result);
-        return result?.id ? true : false;
+        if (!isValidUser(result)) {
+          this.activeUser.set(undefined);
+          this.localStorageService.remove('activeUser');
+          this.errorHandler.handle('invalid_user');
+          return false;
+        }
+
+        return true;
       }),
       catchError((errorResponse) => {
         var initializationStatus = errorResponse.error as InitializationStatus;
