@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Overseer.PluginHost.Protocol\Overseer.PluginHost.Protocol.csproj" />
+    <ProjectReference Include="..\Overseer.PluginHost\Overseer.PluginHost.csproj" />
+    <ProjectReference Include="..\Overseer.Server\Overseer.Server.csproj" />
+    <!-- Built so the end-to-end tests can load it as a real plugin from disk. -->
+    <ProjectReference Include="..\TestPlugin\TestPlugin.csproj">
+      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+    </ProjectReference>
+  </ItemGroup>
+
+  <!-- The supervisor looks for the host next to the running assembly, so publish it into the
+       test output directory. -->
+  <Target Name="PublishPluginHostForTests" AfterTargets="Build">
+    <Exec Command="dotnet publish &quot;$(MSBuildThisFileDirectory)..\Overseer.PluginHost\Overseer.PluginHost.csproj&quot; -c $(Configuration) -o &quot;$(TargetDir)Overseer.PluginHost&quot; --nologo -v q" />
+  </Target>
+
+  <!-- Stage the test plugin as an installed plugin directory the supervisor can launch. -->
+  <Target Name="StageTestPluginForTests" AfterTargets="Build">
+    <ItemGroup>
+      <TestPluginOutput Include="$(MSBuildThisFileDirectory)..\TestPlugin\bin\$(Configuration)\net10.0\*.*" />
+      <TestPluginManifest Include="$(MSBuildThisFileDirectory)TestPlugins\test-plugin.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(TestPluginOutput)" DestinationFolder="$(TargetDir)test-plugins\test-plugin" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(TestPluginManifest)" DestinationFiles="@(TestPluginManifest->'$(TargetDir)test-plugins\test-plugin\plugin.json')" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

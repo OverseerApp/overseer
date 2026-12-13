@@ -50,12 +50,12 @@
   "monitoringEnabled": "Monitoring Enabled?",
   "disableMonitoring": "Disable Monitoring",
   "enableMonitoring": "Enable Monitoring",
-  "url": "Url",
-  "webCamUrl": "Webcam Url",
-  "webCamOrientation": "Webcam Orientation",
+  "url": "URL",
+  "webcamUrl": "Webcam URL",
+  "webcamOrientation": "Webcam Orientation",
   "flipVertically": "Flip Vertically",
   "flipHorizontally": "Flip Horizontally",
-  "snapshotUrl": "Snapshot Url",
+  "snapshotUrl": "Snapshot URL",
   "username": "Username",
   "password": "Password",
   "passwordEdit": "Password (At least 8 characters)",
@@ -143,7 +143,7 @@
   "copy": "Copy",
   "copiedToClipboard": "Copied To Clipboard",
   "preauthenticationSettings": "Magic Link",
-  "preauthenticationTitle": "Preauthenticated Url",
+  "preauthenticationTitle": "Preauthenticated URL",
   "preauthenticationDescriptionReadonly": "Use this magic link to grant read-only access to Overseer in scenarios where typical user input is unavailable, such as from a kiosk or during live-streaming, or to provide temporary access without providing a password.",
   "preauthenticationDescriptionUser": "Share this magic link with a user to allow them to gain access to their account. They'll be prompted to set a new password after signing in.",
   "preauthenticationLinkExpires": "The generated link is single-use and remains active for 2 minutes. Once used, the session will remain active according to this user's configured session duration.",
@@ -174,6 +174,25 @@
   "deselectAll": "Deselect All",
   "noAvailablePlugins": "No plugins available for installation",
   "noInstalledPlugins": "No plugins currently installed",
+  "restartPlugin": "Restart",
+  "notInRegistry": "Not in registry",
+  "pluginInstallSucceeded": "Plugins installed and ready to use.",
+  "pluginInstallFailed": "One or more plugins could not be installed or did not start. Check the plugin status and the server log for details.",
+  "pluginUninstallSucceeded": "Plugins uninstalled.",
+  "uninstallPluginsTitle": "Uninstall Plugins",
+  "uninstallPluginsRemovesMachines": "Uninstalling these plugins will also remove every machine that uses them. The following machines will be removed:",
+  "uninstallPluginsMayRemoveMachines": "Uninstalling a machine plugin also removes every machine that uses it. No machines currently use the selected plugins.",
+  "pluginUninstallFailed": "One or more plugins could not be uninstalled. Check the server log for details.",
+  "pluginRestartSucceeded": "Plugin restarted.",
+  "pluginRestartFailed": "The plugin could not be restarted. Check the plugin status and the server log for details.",
+  "pluginStates": {
+    "NotLoaded": "Not loaded",
+    "Running": "Running",
+    "Incompatible": "Incompatible",
+    "Faulted": "Faulted",
+    "Degraded": "Degraded",
+    "PendingRemoval": "Removing"
+  },
   "session": "Session",
   "online": "Online",
   "offline": "Offline",
@@ -219,6 +238,7 @@
   },
   "errors": {
     "invalid_username_or_password": "Invalid Username or Password",
+    "invalid_user": "This user account is invalid and needs to be recreated",
     "unknown_exception": "An Unknown Error Occurred",
     "certificate_exception": "Untrusted Certificate Detected",
     "octoprint_invalid_key": "Octoprint refused the connection because the provided API Key is invalid",
@@ -229,7 +249,10 @@
     "unauthorized_access": "Unauthorized Access Attempted!",
     "setup_required": "Setup Required",
     "delete_user_unavailable": "This user can't be deleted because at least one user must exist",
-    "unauthorized": "You are not authorized to perform this action"
+    "unauthorized": "You are not authorized to perform this action",
+    "admin_required": "Administrator Access Required",
+    "machine_not_found": "The machine could not be found",
+    "machine_provider_unavailable": "The plugin for this machine is not running, so the command could not be sent"
   },
   "pages": {
     "login": {
@@ -244,6 +267,7 @@
       "createMachine": "Add Machine(s)",
       "createMultipleMachines": "Save and Add Another",
       "createMachineMessage": "Please add at least one machine...",
+      "noMachineTypes": "None of the installed plugins add a machine type. Install a printer integration plugin to continue.",
       "selectTheme": "Select Theme",
       "selectThemeMessage": "Please select your preferred theme...",
       "complete": "Done",
@@ -254,7 +278,8 @@
       "existingMachinesTitle": "Machines Found",
       "existingMachinesMessage": "Existing machine found! Would you like to skip this step?",
       "skip": "Skip",
-      "setupComplete": "Setup Complete, Happy Making!"
+      "setupComplete": "Setup Complete, Happy Making!",
+      "installPluginsMessage": "Install plugins, at least one machine plugin is required for monitoring..."
     }
   },
   "notifications": {
@@ -288,26 +313,11 @@
   "jobCancelled": "Job Cancelled",
   "jobPaused": "Job Paused",
   "updates": {
-    "checking": "Checking for updates...",
     "available": "Update Available",
-    "newVersionAvailable": "Version {{version}} is available for download.",
-    "preRelease": "Pre-release",
-    "installUpdate": "Install Update",
+    "newVersionAvailable": "Version {{version}} is available.",
     "viewRelease": "View Release Notes",
-    "manualUpdateRequired": "Auto-update is not available on this platform. Please update manually by downloading the latest release.",
-    "upToDate": "You are running the latest version.",
-    "checkAgain": "Check for updates",
-    "installing": "Installing update...",
-    "installSuccess": "Update installed successfully. The application will restart.",
-    "installFailed": "Failed to install update."
-  },
-  "restart": {
-    "title": "Restart Required",
-    "checking": "Checking restart capability...",
-    "inProgress": "Restarting application, please wait...",
-    "complete": "Restart complete! The application is ready.",
-    "failed": "Failed to restart the application. Please restart manually.",
-    "manualRequired": "A restart is required to apply changes. Please restart the application to complete the process.",
-    "retry": "Retry"
+    "checkAgain": "Check again",
+    "checkFailed": "Overseer could not check for updates.",
+    "dockerHint": "Overseer runs in a container and cannot update itself. Pull the new image and recreate the container:"
   }
 }

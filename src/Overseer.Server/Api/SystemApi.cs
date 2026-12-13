@@ -13,6 +13,9 @@ namespace Overseer.Server.Api
 
       group.MapGet("/ping", (IRateLimitingService rateLimiter, HttpContext context) => Results.Ok(new { message = "pong" }));
 
+      // Reporting only: an image cannot replace itself, so there is no install endpoint. Cached so
+      // opening the About page repeatedly doesn't spend the container's unauthenticated GitHub rate
+      // limit; "?refresh" bypasses the cache.
       group
         .MapGet(
           "/updates",
@@ -22,40 +25,10 @@ namespace Overseer.Server.Api
             return Results.Ok(updateInfo);
           }
         )
-        .RequireAuthorization(AccessLevel.Administrator.ToString());
+        .RequireAuthorization(AccessLevel.Administrator.ToString())
+        .CacheOutput("RefreshCache");
 
-      group
-        .MapPost(
-          "/updates",
-          (ISystemManager systemService, UpdateInstallRequest request) =>
-          {
-            if (string.IsNullOrEmpty(request.Version))
-            {
-              return Results.BadRequest(new { message = "Version is required" });
-            }
-
-            systemService.InitiateUpdate(request.Version);
-            return Results.Ok();
-          }
-        )
-        .RequireAuthorization(AccessLevel.Administrator.ToString());
-
-      group
-        .MapPost(
-          "/restart",
-          (ISystemManager systemService) =>
-          {
-            systemService.InitiateRestart();
-            return Results.Ok();
-          }
-        )
-        .RequireAuthorization(AccessLevel.Administrator.ToString());
       return builder;
     }
-  }
-
-  public class UpdateInstallRequest
-  {
-    public string? Version { get; set; }
   }
 }

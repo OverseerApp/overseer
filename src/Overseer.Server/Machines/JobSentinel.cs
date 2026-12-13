@@ -1,14 +1,22 @@
 using log4net;
 using Overseer.Server.Channels;
 using Overseer.Server.Integration.Automation;
+using Overseer.Server.Integration.Machines;
 using Overseer.Server.Models;
 
 namespace Overseer.Server.Machines;
 
+/// <summary>
+/// Watches a single running job for print failures using a plugin supplied analyzer.
+///
+/// The analyzer is created lazily on the first monitoring tick and disposed when monitoring stops,
+/// so a plugin that fails to provide one only disables AI monitoring for this job rather than
+/// preventing the job from being tracked.
+/// </summary>
 public class JobSentinel(
   Machine machine,
   MachineJob job,
-  IFailureDetectionAnalyzer failureDetectionAnalyzer,
+  Func<CancellationToken, Task<IFailureDetectionAnalyzer?>> analyzerFactory,
   Settings.IConfigurationManager configurationManager,
   IJobFailureChannel jobFailureChannel
 ) : IDisposable
@@ -25,7 +33,6 @@ public class JobSentinel(
     if (_monitoringTask != null)
       return;
 
-    failureDetectionAnalyzer.Start(machine.WebCamUrl!);
     _monitoringTask = MonitorJob(externalCancellationToken);
   }
 
@@ -35,7 +42,6 @@ public class JobSentinel(
       return;
 
     await _cancellationTokenSource.CancelAsync();
-    failureDetectionAnalyzer.Stop();
     if (_monitoringTask != null)
     {
       await _monitoringTask;
@@ -71,50 +77,84 @@ public class JobSentinel(
     using var linkedTokens = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _cancellationTokenSource.Token);
     var combinedToken = linkedTokens.Token;
 
-    while (!combinedToken.IsCancellationRequested)
+    IFailureDetectionAnalyzer? analyzer = null;
+
+    try
     {
-      try
+      while (!combinedToken.IsCancellationRequested)
       {
-        var settings = configurationManager.GetApplicationSettings();
-        var captureInterval = TimeSpan.FromMilliseconds(1000.0 / settings.AiMonitoringFrameCaptureRate);
-        await Task.Delay(captureInterval, combinedToken);
-
-        var result = failureDetectionAnalyzer.Analyze();
-        if (result is null || !result.IsFailureDetected)
-          continue;
-
-        var jobFailureResult = new JobFailureAnalysisResult(result) { JobId = job.Id };
-        await jobFailureChannel.WriteAsync(jobFailureResult, combinedToken);
-
-        if (settings.AiMonitoringFailureAction != AIMonitoringFailureAction.CancelJob)
+        try
         {
-          // if the print job doesn't get cancelled monitoring will continue after a delay
-          // but that might get annoying if their is a partial failure and the user wants to
-          // continue the job.
-          // TODO: determine if this should support the user cancelling
-          // monitoring but leaving the job running.
-          failureDetectionAnalyzer.Stop();
-          await Task.Delay(TimeSpan.FromMinutes(1), combinedToken);
-          failureDetectionAnalyzer.Start(machine.WebCamUrl!);
-          continue;
-        }
+          var settings = configurationManager.GetApplicationSettings();
+          var captureInterval = TimeSpan.FromMilliseconds(1000.0 / settings.AiMonitoringFrameCaptureRate);
+          await Task.Delay(captureInterval, combinedToken);
 
-        break;
+          analyzer ??= await analyzerFactory(combinedToken);
+          if (analyzer is null)
+          {
+            // No analyzer plugin is available; nothing to do for this job until one is installed.
+            log.Info($"No failure detection analyzer available for job {job.Id}; AI monitoring paused.");
+            break;
+          }
+
+          await analyzer.StartAsync(machine.WebcamUrl!, combinedToken);
+
+          var result = await analyzer.AnalyzeAsync(combinedToken);
+          if (result is null || !result.IsFailureDetected)
+            continue;
+
+          var jobFailureResult = new JobFailureAnalysisResult(result) { JobId = job.Id };
+          await jobFailureChannel.WriteAsync(jobFailureResult, combinedToken);
+
+          if (settings.AiMonitoringFailureAction != AIMonitoringFailureAction.CancelJob)
+          {
+            // if the print job doesn't get cancelled monitoring will continue after a delay
+            // but that might get annoying if their is a partial failure and the user wants to
+            // continue the job.
+            await analyzer.StopAsync(combinedToken);
+            await Task.Delay(TimeSpan.FromMinutes(1), combinedToken);
+            continue;
+          }
+
+          break;
+        }
+        catch (OperationCanceledException)
+        {
+          // Expected when cancellation is requested, just exit the loop
+          log.Info($"Job monitoring for job {job.Id} was cancelled");
+          break;
+        }
+        catch (Exception ex)
+        {
+          consecutiveFailures++;
+          log.Error($"Error monitoring job {job.Id} (failure {consecutiveFailures}/{maxConsecutiveFailures})", ex);
+
+          if (consecutiveFailures >= maxConsecutiveFailures)
+          {
+            throw new InvalidOperationException($"Job monitoring for job {job.Id} failed {maxConsecutiveFailures} consecutive times", ex);
+          }
+
+          // Backoff before retrying
+          var backoffDelay = TimeSpan.FromSeconds(initialBackoffSeconds * consecutiveFailures);
+          log.Info($"Backing off for {backoffDelay.TotalSeconds} seconds before retrying");
+
+          await Task.Delay(backoffDelay, combinedToken);
+        }
       }
-      catch (Exception ex)
+    }
+    finally
+    {
+      if (analyzer is not null)
       {
-        consecutiveFailures++;
-        log.Error($"Error monitoring job {job.Id} (failure {consecutiveFailures}/{maxConsecutiveFailures})", ex);
-
-        if (consecutiveFailures >= maxConsecutiveFailures)
+        try
         {
-          throw new InvalidOperationException($"Job monitoring for job {job.Id} failed {maxConsecutiveFailures} consecutive times", ex);
+          await analyzer.StopAsync(CancellationToken.None);
+          await analyzer.DisposeAsync();
         }
-
-        // Backoff before retrying
-        var backoffDelay = TimeSpan.FromSeconds(initialBackoffSeconds * consecutiveFailures);
-        log.Info($"Backing off for {backoffDelay.TotalSeconds} seconds before retrying");
-        await Task.Delay(backoffDelay, combinedToken);
+        catch (Exception ex)
+        {
+          log.Warn($"Error stopping analyzer for job {job.Id}: {ex.Message}");
+        }
       }
     }
   }

@@ -1,40 +1,26 @@
 import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
-import { UpdateInfo, UpdateResult } from '../models/update-info.model';
+import { UpdateInfo } from '../models/update-info.model';
 import { endpointFactory } from './endpoint-factory';
 
 @Injectable({ providedIn: 'root' })
 export class SystemService {
-  private getUpdateEndpoint = endpointFactory('/api/system');
+  private getSystemEndpoint = endpointFactory('/api/system');
   private http = inject(HttpClient);
 
   ping(): Observable<'pong'> {
-    return this.http.get<'pong'>(this.getUpdateEndpoint('ping'));
+    return this.http.get<'pong'>(this.getSystemEndpoint('ping'));
   }
 
   /**
-   * Check for available updates from GitHub releases
-   * @param includePreRelease Whether to include pre-release versions
+   * Checks GitHub releases for a newer version of Overseer. Overseer runs as a container image, so
+   * this only reports what is available; applying an update means pulling a new image.
+   * @param refresh Bypass the server's cached result and ask GitHub again.
    */
-  checkForUpdates(includePreRelease = false): Observable<UpdateInfo> {
-    return this.http.get<UpdateInfo>(this.getUpdateEndpoint('updates'), {
-      params: { includePreRelease: includePreRelease.toString() },
+  checkForUpdates(refresh = false): Observable<UpdateInfo> {
+    return this.http.get<UpdateInfo>(this.getSystemEndpoint('updates'), {
+      params: refresh ? { refresh: 'true' } : {},
     });
-  }
-
-  /**
-   * Initiate the auto-update process (Linux only)
-   * @param version The version to update to
-   */
-  installUpdate(version: string): Observable<UpdateResult> {
-    return this.http.post<UpdateResult>(this.getUpdateEndpoint('updates'), { version });
-  }
-
-  /**
-   * Restart the overseer application, if supported.
-   */
-  restart(): Observable<void> {
-    return this.http.post<void>(this.getUpdateEndpoint('restart'), {});
   }
 }

@@ -1,6 +1,4 @@
-﻿using System.Text.Json.Serialization;
-
-namespace Overseer.Server.Models
+﻿namespace Overseer.Server.Models
 {
   public enum AIMonitoringFailureAction
   {
@@ -54,7 +52,6 @@ namespace Overseer.Server.Models
     /// <summary>
     /// Action to take when AI monitoring detects a failure.
     /// </summary>
-    [JsonConverter(typeof(JsonStringEnumConverter))]
     public AIMonitoringFailureAction AiMonitoringFailureAction { get; set; } = AIMonitoringFailureAction.AlertOnly;
   }
 }

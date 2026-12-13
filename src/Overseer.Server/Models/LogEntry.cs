@@ -1,12 +1,9 @@
-﻿using System.Text.Json.Serialization;
-
-namespace Overseer.Server.Models
+﻿namespace Overseer.Server.Models
 {
   public class LogEntry
   {
     public string? FileName { get; set; }
 
-    [JsonConverter(typeof(JsonStringEnumConverter))]
     public LogLevel Level { get; set; }
 
     public string? LineNumber { get; set; }

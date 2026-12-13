@@ -3,6 +3,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Mvc;
+using Overseer.Server.Integration.Common;
 using Overseer.Server.Models;
 using Overseer.Server.Services;
 using Overseer.Server.Users;
@@ -19,18 +20,27 @@ namespace Overseer.Server.Api
         "/",
         (ClaimsPrincipal? currentUser, IAuthorizationManager authorizationManager, IUserManager userManager) =>
         {
+          var initializationStatus = authorizationManager.GetInitializationStatus();
           var isAuthenticated = currentUser?.Identity?.IsAuthenticated ?? false;
           var userIdClaim = currentUser?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
           if (isAuthenticated && int.TryParse(userIdClaim, out var userId))
           {
             var user = userManager.GetUser(userId);
-            if (user is not null)
+            // A default id means the stored document was never assigned a real id, so the account
+            // can't be used. Fall through to the unauthorized response instead of returning it.
+            if (user is not null && user.Id != 0)
             {
+              if (initializationStatus.State != InitializationState.Initialized)
+              {
+                initializationStatus.User = user;
+                return Results.Json(initializationStatus, statusCode: (int)HttpStatusCode.PreconditionFailed);
+              }
+
               return Results.Ok(user);
             }
           }
 
-          return Results.Text($"requiresInitialization={authorizationManager.RequiresAuthorization()}", statusCode: (int)HttpStatusCode.Unauthorized);
+          return Results.Json(initializationStatus, statusCode: (int)HttpStatusCode.Unauthorized);
         }
       );
 
@@ -38,8 +48,10 @@ namespace Overseer.Server.Api
         "/setup",
         (UserDisplay user, IAuthorizationManager authorizationManager, IUserManager userManager) =>
         {
-          if (!authorizationManager.RequiresAuthorization())
+          // Anonymous account creation is only allowed to bootstrap the first administrator.
+          if (authorizationManager.GetInitializationStatus().State != InitializationState.Admin)
             return Results.StatusCode((int)HttpStatusCode.PreconditionFailed);
+
           return Results.Ok(userManager.CreateUser(user));
         }
       );

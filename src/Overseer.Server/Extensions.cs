@@ -7,13 +7,17 @@ using Octokit;
 using Overseer.Server.Channels;
 using Overseer.Server.Data;
 using Overseer.Server.Integration.Automation;
+using Overseer.Server.Integration.Common;
+using Overseer.Server.Integration.Machines;
 using Overseer.Server.Machines;
 using Overseer.Server.Models;
+using Overseer.Server.Notifications;
 using Overseer.Server.Plugins;
+using Overseer.Server.Plugins.Sources;
 using Overseer.Server.Services;
 using Overseer.Server.System;
 using Overseer.Server.Users;
-using Machine = Overseer.Server.Models.Machine;
+using Machine = Overseer.Server.Integration.Machines.Machine;
 
 namespace Overseer.Server;
 
@@ -55,26 +59,25 @@ public static class Extensions
   {
     services.AddHttpClient();
     services.AddSingleton(context);
-    services.AddSingleton<Func<Machine, IMachineProvider>>(provider =>
-      machine =>
-      {
-        var machineProviderType = MachineProviderManager.GetProviderType(machine);
-        var machineProvider =
-          (IMachineProvider)ActivatorUtilities.CreateInstance(provider, machineProviderType, machine)
-          ?? throw new Exception("Unable to create provider");
 
-        return machineProvider;
-      }
-    );
+    // Plugin plumbing. The runtime manager owns every loaded plugin and is the only seam the rest of
+    // the server uses to reach plugin code.
+    services.AddSingleton<PluginPathResolver>();
+    services.AddSingleton<IPluginDataPathProvider>(sp => sp.GetRequiredService<PluginPathResolver>());
+    services.AddSingleton<ICertificateExceptionNotifier, CertificateExceptionNotifier>();
+    services.AddSingleton<IPluginRuntimeFactory, OutOfProcessPluginRuntimeFactory>();
+    services.AddSingleton(sp => new PluginRuntimeManager(sp.GetRequiredService<PluginPathResolver>(), sp.GetRequiredService<IPluginRuntimeFactory>()));
+    services.AddSingleton<MachineProviderManager>();
+
     services.AddSingleton<Func<Machine, MachineJob, JobSentinel>>(provider =>
       (machine, job) =>
       {
-        // This will need to change because it could be possible that the user has multiple failure detection analyzer
-        // plugins installed, if that is the case, then we  need to create multiple sentinels per job.
-        var failureDetectionAnalyzer = provider.GetRequiredService<IFailureDetectionAnalyzer>();
+        // A job could in theory be watched by several analyzer plugins; for now the first one wins,
+        // matching the previous single-analyzer behaviour.
+        var pluginRuntimeManager = provider.GetRequiredService<PluginRuntimeManager>();
         var jobFailureChannel = provider.GetRequiredService<IJobFailureChannel>();
         var configurationManager = provider.GetRequiredService<Settings.IConfigurationManager>();
-        return new JobSentinel(machine, job, failureDetectionAnalyzer, configurationManager, jobFailureChannel);
+        return new JobSentinel(machine, job, ct => pluginRuntimeManager.CreateFailureDetectionAnalyzerAsync(ct), configurationManager, jobFailureChannel);
       }
     );
     services.AddTransient<IAuthenticationManager, Users.AuthenticationManager>();
@@ -86,10 +89,17 @@ public static class Extensions
     services.AddTransient<IControlManager, ControlManager>();
     services.AddTransient<ISystemManager, SystemManager>();
     services.AddTransient<IGitHubClient>((_) => new GitHubClient(new ProductHeaderValue("OverseerApp")));
+    services.AddSingleton(sp =>
+      PluginSourceFactory.Create(
+        sp.GetRequiredService<IConfiguration>(),
+        sp.GetRequiredService<IHostEnvironment>(),
+        sp.GetRequiredService<IHttpClientFactory>()
+      )
+    );
     services.AddTransient<IPluginManager, PluginManager>();
+    services.AddTransient<INotificationsManager, NotificationsManager>();
 
     services.AddSingleton<IMonitoringService, MonitoringService>();
-    services.AddSingleton<MachineProviderManager>();
     services.AddSingleton<IMachineStatusChannel, MachineStatusChannel>();
     services.AddSingleton<IRestartMonitoringChannel, RestartMonitoringChannel>();
     services.AddSingleton<ICertificateExceptionChannel, CertificateExceptionChannel>();
@@ -104,11 +114,9 @@ public static class Extensions
     services.AddHostedService<JobSentinelService>();
     services.AddHostedService<JobFailureService>();
 
-    var pluginConfigurations = PluginDiscoveryService.DiscoverPlugins().ToList();
-    foreach (var pluginConfiguration in pluginConfigurations)
-    {
-      pluginConfiguration.ConfigureServices(services);
-    }
+    // Plugins are discovered and loaded at startup by PluginInitializationService, so a plugin that
+    // fails to load cannot prevent the server from starting.
+    services.AddHostedService<PluginInitializationService>();
 
     return services;
   }

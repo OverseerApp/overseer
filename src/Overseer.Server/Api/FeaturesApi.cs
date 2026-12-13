@@ -1,5 +1,4 @@
-using Overseer.Server.Integration.Automation;
-using Overseer.Server.System;
+using Overseer.Server.Plugins;
 
 namespace Overseer.Server.Api;
 
@@ -10,9 +9,14 @@ public static class FeaturesApi
     var group = builder.MapGroup("/features").WithTags("Features").CacheOutput("ColdCache");
     group.RequireAuthorization();
 
-    group.MapGet("/ai-monitoring", (IEnumerable<IFailureDetectionAnalyzer> failureDetectionAnalyzers) => Results.Ok(failureDetectionAnalyzers.Any()));
-
-    group.MapGet("/auto-update", (ISystemManager systemService) => Results.Ok(systemService.CanAutoUpdate()));
+    // AI monitoring is available when a running plugin contributes a failure detection analyzer.
+    group.MapGet("/ai-monitoring", (PluginRuntimeManager pluginRuntimeManager) =>
+      Results.Ok(
+        pluginRuntimeManager.Runtimes.Any(r =>
+          r.State == PluginState.Running && r.Manifest.Capabilities.HasFlag(Overseer.Server.Integration.PluginCapabilities.FailureDetectionAnalyzer)
+        )
+      )
+    );
 
     return builder;
   }

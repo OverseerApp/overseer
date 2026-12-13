@@ -2,16 +2,9 @@ export interface UpdateInfo {
   currentVersion?: string;
   latestVersion?: string;
   updateAvailable: boolean;
-  canAutoUpdate: boolean;
+  /** True when the server could not reach GitHub, so `updateAvailable` means nothing. */
+  checkFailed: boolean;
   releaseUrl?: string;
-  downloadUrl?: string;
   releaseNotes?: string;
   publishedAt?: string;
-  isPreRelease: boolean;
-}
-
-export interface UpdateResult {
-  success: boolean;
-  message?: string;
-  version?: string;
 }

@@ -1,51 +1,49 @@
 # Overseer
 
-Overseer is a small utility that allows for monitoring multiple 3D Printers from a single user interface.
+Overseer is a self-hosted dashboard for monitoring and controlling multiple 3D printers from one
+web interface. It runs as a Docker container and stores its database, installed plugins, and plugin
+settings in a persistent volume.
 
-Includes support for:
+## What it does
 
-- [Octoprint](https://github.com/foosel/OctoPrint)
-- [RepRapFirmware](https://github.com/dc42/RepRapFirmware)
-- [Elegoo](https://wiki.elegoo.com/en/Centauri-carbon)
-- [Bambu Labs\*](https://wiki.bambulab.com/en/x1)
+- Shows live machine status, temperatures, print progress, and time estimates.
+- Provides printer controls such as pausing, resuming, or cancelling a job.
+- Displays supported printer webcam feeds.
+- Supports user accounts, including read-only access.
+- Sends notifications about print and machine events.
+- Can use the optional Print Guard plugin to detect potential print failures from a camera feed.
 
-\* Only tested with older versions in LAN-only mode with the X1 Carbon. It may work in dev mode with the latest firmware.
+Machine integrations and optional features are installed as plugins from the Overseer interface.
+Plugins run in separate processes so a plugin failure does not bring down the server.
 
-**WARNING:** It is recommended that you do **NOT** configure Overseer to be accessible outside of your local network. Do so at your own risk.
+## Supported machine integrations
 
-![Screenshot](/preview.jpg)
+| Machine software or printer | Machine documentation | Overseer plugin |
+| --- | --- | --- |
+| OctoPrint | [OctoPrint documentation](https://docs.octoprint.org/en/master/) | [overseer.octoprint](https://github.com/OverseerApp/overseer.octoprint) |
+| RepRapFirmware | [Duet documentation](https://docs.duet3d.com/) | [overseer.reprapfirmware](https://github.com/OverseerApp/overseer.reprapfirmware) |
+| ELEGOO Centauri | [Centauri documentation](https://wiki.elegoo.com/en/Centauri-carbon) | [overseer.elegoo](https://github.com/OverseerApp/overseer.elegoo) |
+| Moonraker | [Moonraker documentation](https://moonraker.readthedocs.io/en/latest/) | [overseer.moonraker](https://github.com/OverseerApp/overseer.moonraker) |
+| Bambu Lab | [X1 documentation](https://wiki.bambulab.com/en/x1) | [overseer.bambu-lab](https://github.com/OverseerApp/overseer.bambu-lab) |
 
-## Usage
+Compatibility can vary by printer and firmware. The ELEGOO integration is currently known to work
+with Centauri printers. The Bambu Lab integration requires LAN Mode or Developer Mode and has been
+tested with the X1 series. See each plugin repository for setup details and known limitations.
 
-There are two ways to use the Overseer application. Which way works best for you depends on your specific use case and server configuration experience.
+The optional [Print Guard plugin](https://github.com/OverseerApp/overseer.print-guard) provides
+camera-based print failure detection.
 
-### 1. Web Application
+## Getting started
 
-The standalone application stores all configuration data locally in the browser, so each browser/device needs to be configured individually.
+Docker is the supported hosting mechanism. Start Overseer with a persistent data volume:
 
-**CAUTION:** While the standalone web application supports readonly accounts, and these accounts are restricted from performing certain operations through the user interface, the data is stored in the browser and accessible through browser development tools. This means a savvy user could access the printer information and invoke the APIs directly.
+```sh
+docker run -d --name overseer -p 9000:9000 -v overseer-data:/data --restart unless-stopped ghcr.io/overseerapp/overseer:latest
+```
 
-**CAUTION:** The standalone web application can connect to instances using self-signed certificates and certificate authentication. However, it requires that the certificate is accepted/configured within the browser.
+Then open [http://localhost:9000](http://localhost:9000), create an administrator account, and add
+a machine. See the [installation guide](docs/installation.md) for Docker Compose, configuration,
+updates, and troubleshooting.
 
-**CAUTION:** The standalone web application requires CORS to be enabled.
-
-[Enable CORS for Octoprint](https://docs.octoprint.org/en/master/api/general.html#cross-origin-requests)
-[Enable CORS for RepRapFirmware](https://docs.duet3d.com/User_manual/Reference/Gcodes#m586-configure-network-protocols)
-
-**CAUTION:** If you do not understand any of the caution messages, please don't use the web app version. This applies to overseer.live and the self-hosted site.
-
-#### Overseer.live
-
-The Standalone Web Application is published online and available at [https://overseer.live](https://overseer.live). This works completely in the browser and no data is sent to any third-party servers.
-
-#### Self Hosting
-
-You can also host the application on your local network. Since the application consists of only static files, the configuration is very simple and can be hosted on an Octopi instance along with Octoprint with minimal overhead.
-
-Please refer to the [wiki page](https://github.com/overseerapp/overseer/wiki/Overseer-Standalone-Web-App) for configuration instructions.
-
-### 2. Server
-
-This is a cross-platform server-based solution that allows you to host Overseer on your local network. All configuration is stored in a centralized database allowing the application to be configured once and accessible from multiple browsers/devices.
-
-Please refer to the [wiki page](https://github.com/overseerapp/overseer/wiki/Overseer-Daemon-%28.Net-Core%29) for configuration instructions.
+Overseer can control connected printers. Keep it on a trusted network and do not expose it directly
+to the public internet.

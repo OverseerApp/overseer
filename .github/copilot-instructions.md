@@ -87,8 +87,8 @@ docker run --rm -d -p 80:80 -p 9000:9000 overseer:latest
 
 - `LiteDataContext` provides repository pattern via `Repository<T>()` for entities
 - `IValueStore` for singleton settings (e.g., `ApplicationSettings`)
-- Database auto-migrates on startup via `UpdateManager.Update()` in `Program.cs`
-- Located at `~/Overseer.db` (moves from app directory to user profile on first run)
+- Database auto-migrates on startup via `UpdateManager.Update()` in `Program.cs`. This is schema migration only and is unrelated to release updates
+- Located at `~/Overseer.db`, which the container resolves to `/data/Overseer.db` because `HOME=/data`
 
 ## Critical Features
 
@@ -141,6 +141,7 @@ docker run --rm -d -p 80:80 -p 9000:9000 overseer:latest
 
 **Container deployment:**
 
-- Multi-stage Dockerfile builds client and server separately, then combines in final nginx + .NET image
+- Multi-stage Dockerfile builds the Angular client and the .NET server separately, then combines them in a single plain ASP.NET image - no nginx, no systemd
 - Version injected at build time via `ARG VERSION`
-- Database persists via volume mount at `/root/Overseer.db`
+- `HOME=/data` and `OVERSEER_PLUGINS_PATH=/data/Plugins`, so the database persists via the volume mount at `/data/Overseer.db` along with the installed plugins
+- Overseer is docker-only: the server cannot update or restart itself. `ISystemManager.CheckForUpdates` only reports a newer release, and the About page shows the `docker pull` commands to run

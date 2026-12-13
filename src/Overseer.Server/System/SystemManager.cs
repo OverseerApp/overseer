@@ -1,18 +1,19 @@
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using log4net;
 using Octokit;
 using Overseer.Server.Models;
 
 namespace Overseer.Server.System
 {
-  public class SystemManager(IWebHostEnvironment environment, IGitHubClient gitHubClient) : ISystemManager
+  /// <summary>
+  /// Update reporting for a containerised Overseer.
+  ///
+  /// Overseer ships as a container image, so an update means pulling a new image and letting the
+  /// container runtime recreate the container. The server cannot replace its own image from the
+  /// inside, so this only reports what is available and the UI shows the command to run.
+  /// </summary>
+  public class SystemManager(IGitHubClient gitHubClient) : ISystemManager
   {
     static readonly ILog Log = LogManager.GetLogger(typeof(SystemManager));
-
-    const string OverseerScriptName = "overseer.sh";
-
-    readonly IWebHostEnvironment _environment = environment;
 
     readonly IGitHubClient _gitHubClient = gitHubClient;
 
@@ -23,12 +24,12 @@ namespace Overseer.Server.System
       {
         CurrentVersion = currentVersion,
         UpdateAvailable = false,
-        CanAutoUpdate = CanAutoUpdate(),
       };
 
       try
       {
-        // Find the latest applicable release
+        // GetLatest returns the newest published stable release; GitHub itself excludes drafts and
+        // pre-releases, so a pre-release build will legitimately be told a stable exists.
         var latestRelease = await _gitHubClient.Repository.Release.GetLatest("OverseerApp", "overseer");
         if (latestRelease == null)
         {
@@ -36,34 +37,17 @@ namespace Overseer.Server.System
           return updateInfo;
         }
 
-        var latestVersion = NormalizeVersion(latestRelease.TagName);
-        var currentVersionNormalized = NormalizeVersion(currentVersion);
-
         updateInfo.LatestVersion = latestRelease.TagName;
         updateInfo.ReleaseUrl = latestRelease.HtmlUrl;
         updateInfo.ReleaseNotes = latestRelease.Body;
         updateInfo.PublishedAt = latestRelease.PublishedAt?.UtcDateTime;
-        updateInfo.IsPreRelease = latestRelease.Prerelease;
 
-        // Find the download URL for the server package
-        var serverAsset = latestRelease.Assets?.FirstOrDefault(a =>
-          a.Name != null && a.Name.StartsWith("overseer_server_") && a.Name.EndsWith(".zip")
-        );
-
-        if (serverAsset != null)
-        {
-          updateInfo.DownloadUrl = serverAsset.BrowserDownloadUrl;
-        }
-
-        // Compare versions
-        if (TryCompareVersions(latestVersion, currentVersionNormalized, out var comparison))
+        // Only claim an update when the versions are comparable and the release is genuinely newer.
+        // A mismatch we cannot parse (a locally built image, an unusual tag) must never suggest a
+        // downgrade, so it leaves UpdateAvailable alone.
+        if (TryCompareVersions(NormalizeVersion(latestRelease.TagName), NormalizeVersion(currentVersion), out var comparison))
         {
           updateInfo.UpdateAvailable = comparison > 0;
-        }
-        else
-        {
-          // Fall back to string comparison for non-standard versions
-          updateInfo.UpdateAvailable = !string.Equals(latestVersion, currentVersionNormalized, StringComparison.OrdinalIgnoreCase);
         }
 
         Log.Info(
@@ -72,77 +56,13 @@ namespace Overseer.Server.System
       }
       catch (Exception ex)
       {
+        // Rate limits and network trouble are expected here; surface it so the UI can say "couldn't
+        // check" instead of implying the user is up to date.
         Log.Error("Error checking for updates", ex);
+        updateInfo.CheckFailed = true;
       }
 
       return updateInfo;
-    }
-
-    public void InitiateUpdate(string version)
-    {
-      InvokeOverseerScript("update", version, $"\"{_environment.ContentRootPath}\"", $"\"{GetDotNetPath()}\"");
-    }
-
-    public void InitiateRestart()
-    {
-      InvokeOverseerScript("restart");
-    }
-
-    public bool CanAutoUpdate()
-    {
-      // Auto-update is only supported on Linux with systemd
-      return RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && ServiceExists();
-    }
-
-    private static bool ServiceExists()
-    {
-      if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-      {
-        return false;
-      }
-
-      var servicePath = "/lib/systemd/system/overseer.service";
-      return File.Exists(servicePath);
-    }
-
-    private string? FindOverseerScript()
-    {
-      // Look for the updater script in several locations
-      var searchPaths = new[]
-      {
-        // Docker installation: /opt/overseer/overseer.sh
-        Path.Combine(_environment.ContentRootPath, "..", OverseerScriptName),
-        // Manual installation (scripts folder adjacent to app): ./scripts/overseer.sh
-        Path.Combine(_environment.ContentRootPath, "scripts", OverseerScriptName),
-        Path.Combine(_environment.ContentRootPath, "..", "scripts", OverseerScriptName),
-        // Absolute path for Docker: /opt/overseer/overseer.sh
-        Path.Combine("/opt/overseer", OverseerScriptName),
-        // Legacy path (keeping for backward compatibility)
-        Path.Combine("/opt/overseer/scripts", OverseerScriptName),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "overseer/scripts", OverseerScriptName),
-      };
-
-      return searchPaths.FirstOrDefault(p => File.Exists(p));
-    }
-
-    private string GetDotNetPath()
-    {
-      // Try to determine the .NET path
-      var possiblePaths = new[]
-      {
-        // Docker installation: /opt/overseer/.dotnet
-        Path.Combine(_environment.ContentRootPath, "..", ".dotnet"),
-        // Manual installation relative to current directory
-        Path.Combine(Directory.GetCurrentDirectory(), ".dotnet"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet"),
-        // Absolute path for Docker
-        "/opt/overseer/.dotnet",
-        // System-wide installations
-        "/usr/share/dotnet",
-        "/opt/.dotnet",
-      };
-
-      return possiblePaths.FirstOrDefault(path => Directory.Exists(path) && File.Exists(Path.Combine(path, "dotnet"))) ?? possiblePaths[0];
     }
 
     private static string NormalizeVersion(string? version)
@@ -200,48 +120,6 @@ namespace Overseer.Server.System
       }
 
       return true;
-    }
-
-    private void InvokeOverseerScript(string action, params string[] args)
-    {
-      if (!CanAutoUpdate())
-      {
-        throw new Exception("Restart not supported on this platform.");
-      }
-
-      if (!ServiceExists())
-      {
-        throw new Exception("Overseer service not found. This operation requires the application to be running as a systemd service.");
-      }
-
-      var overseerScriptPath = FindOverseerScript();
-      if (string.IsNullOrEmpty(overseerScriptPath))
-      {
-        throw new Exception("Overseer script not found. Please ensure overseer.sh is available.");
-      }
-
-      var arguments = args.Length > 0 ? $" {string.Join(" ", args)}" : string.Empty;
-      var command = $"nohup /bin/bash {overseerScriptPath} {action}{arguments} >> /var/log/overseer.log 2>&1 &";
-
-      Log.Info($"Executing {action} with command: {command}");
-
-      var processInfo = new ProcessStartInfo
-      {
-        FileName = "/bin/bash",
-        Arguments = $"-c \"{command}\"",
-        UseShellExecute = false,
-        CreateNoWindow = true,
-        RedirectStandardOutput = true,
-        RedirectStandardError = true,
-      };
-
-      var process = Process.Start(processInfo);
-      if (process == null)
-      {
-        throw new Exception($"Failed to start process for action: {action}");
-      }
-
-      process.WaitForExit();
     }
   }
 }

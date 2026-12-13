@@ -20,7 +20,7 @@ public class RestartMonitoringService(IRestartMonitoringChannel restartMonitorin
       {
         if (await restartMonitoringChannel.ReadAsync(_subscriberId, stoppingToken))
         {
-          monitoringService.RestartMonitoring();
+          await monitoringService.RestartMonitoringAsync(stoppingToken);
         }
       }
       catch (Exception ex)

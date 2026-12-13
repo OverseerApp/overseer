@@ -3,12 +3,19 @@
 </div>
 <div class="modal-body">
   <p>{{ options()?.messageKey! | i18next }}</p>
+  @if (options()?.items?.length) {
+    <ul class="mb-0">
+      @for (item of options()!.items!; track $index) {
+        <li>{{ item }}</li>
+      }
+    </ul>
+  }
 </div>
 <div class="modal-footer">
   <button class="btn btn-secondary" (click)="activeModal.close(false)">
     {{ options()?.negativeActionTextKey! | i18next }}
   </button>
-  <button class="btn btn-primary" (click)="activeModal.close(true)">
+  <button class="btn" [class.btn-primary]="!options()?.danger" [class.btn-danger]="options()?.danger" (click)="activeModal.close(true)">
     {{ options()?.positiveActionTextKey! | i18next }}
   </button>
 </div>
