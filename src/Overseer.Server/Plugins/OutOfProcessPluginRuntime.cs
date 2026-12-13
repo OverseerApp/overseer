@@ -25,6 +25,7 @@ public sealed class OutOfProcessPluginRuntime(
   static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
 
   readonly ConcurrentDictionary<string, RemoteMachineProvider> _providers = [];
+  readonly ConcurrentDictionary<string, RemoteFailureDetectionAnalyzer> _analyzers = [];
   readonly SemaphoreSlim _gate = new(1, 1);
   PluginProcessSupervisor? _supervisor;
   IReadOnlyList<MachineTypeDescriptor> _machineTypes = [];
@@ -137,10 +138,10 @@ public sealed class OutOfProcessPluginRuntime(
 
   public async Task<IMachineProvider> CreateProviderAsync(string machineType, Machine machine, CancellationToken cancellationToken = default)
   {
-    var connection = RequireConnection();
+    RequireConnection();
 
     var providerId = NextId("provider");
-    var provider = new RemoteMachineProvider(providerId, machineType, connection, NotifyAlive);
+    var provider = new RemoteMachineProvider(providerId, machineType, RequireConnection, NotifyAlive);
     _providers[providerId] = provider;
 
     // Fail fast if the plugin cannot serve this machine type; StartAsync does the real work later.
@@ -167,14 +168,15 @@ public sealed class OutOfProcessPluginRuntime(
 
   public Task<IFailureDetectionAnalyzer?> CreateFailureDetectionAnalyzerAsync(CancellationToken cancellationToken = default)
   {
-    var connection = RequireConnection();
+    RequireConnection();
 
     if (!_capabilities.HasFlag(PluginCapabilities.FailureDetectionAnalyzer))
       return Task.FromResult<IFailureDetectionAnalyzer?>(null);
 
-    return Task.FromResult<IFailureDetectionAnalyzer?>(
-      new RemoteFailureDetectionAnalyzer(NextId("analyzer"), connection, NotifyAlive)
-    );
+    var analyzerId = NextId("analyzer");
+    var analyzer = new RemoteFailureDetectionAnalyzer(analyzerId, RequireConnection, NotifyAlive, id => _analyzers.TryRemove(id, out _));
+    _analyzers[analyzerId] = analyzer;
+    return Task.FromResult<IFailureDetectionAnalyzer?>(analyzer);
   }
 
   public PluginHealth GetHealth() =>
@@ -190,6 +192,15 @@ public sealed class OutOfProcessPluginRuntime(
   /// gets another chance; crash-driven restarts keep escalating until the plugin is parked.
   /// </param>
   public async Task<bool> RestartAsync(bool manual, CancellationToken cancellationToken = default)
+  {
+    if (!await RestartProcessAsync(manual, cancellationToken))
+      return false;
+
+    await RestoreProvidersAsync(cancellationToken);
+    return true;
+  }
+
+  async Task<bool> RestartProcessAsync(bool manual, CancellationToken cancellationToken)
   {
     await _gate.WaitAsync(cancellationToken);
     try
@@ -235,6 +246,52 @@ public sealed class OutOfProcessPluginRuntime(
     finally
     {
       _gate.Release();
+    }
+  }
+
+  /// <summary>
+  /// Starts every provider and analyzer that was running before the crash in the new process. They
+  /// keep their ids, so status routing and the callers holding them carry on unchanged.
+  /// </summary>
+  async Task RestoreProvidersAsync(CancellationToken cancellationToken)
+  {
+    foreach (var provider in _providers.Values.Where(p => p.IsStarted))
+    {
+      try
+      {
+        await provider.RestoreAsync(cancellationToken);
+      }
+      catch (Exception ex)
+      {
+        Log.Error($"Could not restart the provider for machine {provider.MachineId} after plugin {Manifest?.Id} restarted", ex);
+      }
+    }
+
+    foreach (var analyzer in _analyzers.Values.Where(a => a.IsStarted))
+    {
+      try
+      {
+        await analyzer.RestoreAsync(cancellationToken);
+      }
+      catch (Exception ex)
+      {
+        Log.Error($"Could not restart a failure detection analyzer after plugin {Manifest?.Id} restarted", ex);
+      }
+    }
+  }
+
+  async Task PublishOfflineAsync()
+  {
+    foreach (var provider in _providers.Values.Where(p => p.IsStarted))
+    {
+      try
+      {
+        await provider.PublishAsync(new MachineStatus { MachineId = provider.MachineId, State = MachineState.Offline });
+      }
+      catch (Exception ex)
+      {
+        Log.Warn($"Failed to mark machine {provider.MachineId} offline: {ex.Message}");
+      }
     }
   }
 
@@ -320,7 +377,17 @@ public sealed class OutOfProcessPluginRuntime(
   {
     State = PluginState.Degraded;
     StatusMessage = reason;
-    _ = RestartAfterCrashAsync();
+
+    // The machines this plugin serves stop reporting while it is down; say so rather than leave
+    // their last status on screen. Sequenced before the restart so a restored provider's first
+    // status cannot be overtaken by the offline one.
+    _ = RecoverAsync();
+  }
+
+  async Task RecoverAsync()
+  {
+    await PublishOfflineAsync();
+    await RestartAfterCrashAsync();
   }
 
   async Task RestartAfterCrashAsync()
@@ -348,6 +415,10 @@ public sealed class OutOfProcessPluginRuntime(
       await provider.DisposeAsync();
 
     _providers.Clear();
+
+    // Analyzers belong to their job sentinels, which stop and dispose them; once the process is gone
+    // there is nothing left to restart them into.
+    _analyzers.Clear();
 
     if (_supervisor is not null)
     {

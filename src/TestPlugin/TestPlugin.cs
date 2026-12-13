@@ -18,6 +18,11 @@ public sealed class TestPlugin : IOverseerPlugin
   /// </summary>
   public const string CrashMachineName = "crash-me";
 
+  /// <summary>
+  /// Pausing a provider for a machine with this name kills the process, after the provider started fine.
+  /// </summary>
+  public const string CrashOnPauseMachineName = "crash-on-pause";
+
   IPluginContext? _context;
 
   public volatile bool Started;
@@ -69,6 +74,7 @@ public sealed class TestPlugin : IOverseerPlugin
   {
     IMachineStatusSink? _sink;
     int _machineId;
+    string? _machineName;
 
     public string MachineType => MachineTypeName;
 
@@ -80,6 +86,7 @@ public sealed class TestPlugin : IOverseerPlugin
 
       _sink = sink;
       _machineId = machine.Id;
+      _machineName = machine.Name;
 
       // Prove the marshalled settings store works before reporting anything.
       await context.Settings.SetAsync("started-for", machine.Id, cancellationToken);
@@ -100,7 +107,13 @@ public sealed class TestPlugin : IOverseerPlugin
 
     public ValueTask StopAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
 
-    public ValueTask PauseJobAsync(CancellationToken cancellationToken = default) => PublishAsync(MachineState.Paused, cancellationToken);
+    public ValueTask PauseJobAsync(CancellationToken cancellationToken = default)
+    {
+      if (_machineName == CrashOnPauseMachineName)
+        Environment.FailFast("test plugin crashing on purpose");
+
+      return PublishAsync(MachineState.Paused, cancellationToken);
+    }
 
     public ValueTask ResumeJobAsync(CancellationToken cancellationToken = default) => PublishAsync(MachineState.Operational, cancellationToken);
 

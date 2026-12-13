@@ -160,6 +160,78 @@ public class OutOfProcessPluginRuntimeTests
     Assert.Equal(11, (await sink.WaitForStatus()).MachineId);
   }
 
+  [Fact]
+  public async Task ProvidersRunningWhenThePluginCrashesAreStartedAgainInTheNewProcess()
+  {
+    var runtime = await CreateRuntime();
+    await using var _ = runtime;
+
+    var machine = new Machine { Id = 21, Name = "crash-on-pause", MachineType = "TestPrinter" };
+    var provider = await runtime.CreateProviderAsync("TestPrinter", machine);
+    var sink = new CollectingSink();
+    await provider.StartAsync(machine, 1000, sink);
+    await sink.WaitForStatus();
+
+    await Assert.ThrowsAnyAsync<Exception>(async () => await provider.PauseJobAsync());
+
+    // The machine is reported offline while the plugin is down, then reports again from the new
+    // process without anyone restarting monitoring.
+    await WaitUntil(() =>
+    {
+      var states = sink.States();
+      var offline = states.LastIndexOf(MachineState.Offline);
+      return Task.FromResult(offline >= 0 && states.Skip(offline + 1).Contains(MachineState.Operational));
+    });
+    Assert.True(runtime.GetHealth().RestartCount > 0);
+
+    // The provider the caller already holds talks to the new process.
+    await provider.ResumeJobAsync();
+    await provider.StopAsync();
+  }
+
+  [Fact]
+  public async Task AnalyzersRunningWhenThePluginCrashesAreStartedAgainInTheNewProcess()
+  {
+    var runtime = await CreateRuntime();
+    await using var _ = runtime;
+
+    var analyzer = await runtime.CreateFailureDetectionAnalyzerAsync();
+    Assert.NotNull(analyzer);
+    const string url = "http://example.invalid/stream";
+
+    // Job sentinels start the analyzer before every frame; that must not reset the plugin's analyzer.
+    await analyzer!.StartAsync(url);
+    Assert.Null(await analyzer.AnalyzeAsync());
+    await analyzer.StartAsync(url);
+    Assert.NotNull(await analyzer.AnalyzeAsync());
+
+    // Crash the process through a provider while the analyzer is running.
+    var machine = new Machine { Id = 22, Name = "crash-on-pause", MachineType = "TestPrinter" };
+    var provider = await runtime.CreateProviderAsync("TestPrinter", machine);
+    await provider.StartAsync(machine, 1000, new CollectingSink());
+    await Assert.ThrowsAnyAsync<Exception>(async () => await provider.PauseJobAsync());
+
+    await WaitUntil(() => Task.FromResult(runtime.GetHealth() is { State: PluginState.Running, RestartCount: > 0 }));
+
+    // The new process knows the analyzer: a fresh one reports no verdict for its first frame, where an
+    // unknown analyzer id would fail the request.
+    await WaitUntil(async () =>
+    {
+      try
+      {
+        return await analyzer.AnalyzeAsync() is null;
+      }
+      catch
+      {
+        // The old connection is gone and the restored one may not be up yet.
+        return false;
+      }
+    });
+    Assert.NotNull(await analyzer.AnalyzeAsync());
+
+    await analyzer.DisposeAsync();
+  }
+
   static async Task<OutOfProcessPluginRuntime> CreateRuntime()
   {
     Assert.True(Directory.Exists(TestPluginDirectory), $"The test plugin was not staged in {TestPluginDirectory}. Build the test project first.");
@@ -202,6 +274,12 @@ public class OutOfProcessPluginRuntimeTests
 
       _signal.Release();
       return ValueTask.CompletedTask;
+    }
+
+    public List<MachineState> States()
+    {
+      lock (_gate)
+        return [.. _statuses.Select(s => s.State)];
     }
 
     public async Task<MachineStatus> WaitForStatus()

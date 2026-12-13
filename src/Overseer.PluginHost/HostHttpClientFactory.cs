@@ -12,31 +12,31 @@ namespace Overseer.PluginHost;
 ///
 /// This must live in the host process because certificate validation happens where the request is
 /// made, and providers now make their requests here rather than in the server.
+///
+/// Every call returns a new client over one shared handler, so connections are still pooled but a
+/// caller may dispose its client or change its default headers without affecting anyone else.
 /// </summary>
 sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
 {
   readonly HashSet<string> _exclusions = [];
   readonly Lock _gate = new();
-  HttpClient? _client;
+  SocketsHttpHandler? _handler;
 
   public HttpClient Create(string? name = null)
   {
     lock (_gate)
     {
-      return _client ??= new HttpClient(
-        new SocketsHttpHandler
-        {
-          PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-          UseCookies = false,
-          SslOptions =
-          {
-            RemoteCertificateValidationCallback = ValidateCertificate,
-          },
-        }
-      )
+      _handler ??= new SocketsHttpHandler
       {
-        Timeout = TimeSpan.FromSeconds(30),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        UseCookies = false,
+        SslOptions =
+        {
+          RemoteCertificateValidationCallback = ValidateCertificate,
+        },
       };
+
+      return new HttpClient(_handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
     }
   }
 
@@ -88,8 +88,8 @@ sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
   {
     lock (_gate)
     {
-      _client?.Dispose();
-      _client = null;
+      _handler?.Dispose();
+      _handler = null;
     }
   }
 }

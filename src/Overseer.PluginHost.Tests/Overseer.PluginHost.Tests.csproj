@@ -15,6 +15,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Overseer.PluginHost.Protocol\Overseer.PluginHost.Protocol.csproj" />
+    <ProjectReference Include="..\Overseer.PluginHost\Overseer.PluginHost.csproj" />
     <ProjectReference Include="..\Overseer.Server\Overseer.Server.csproj" />
     <!-- Built so the end-to-end tests can load it as a real plugin from disk. -->
     <ProjectReference Include="..\TestPlugin\TestPlugin.csproj">

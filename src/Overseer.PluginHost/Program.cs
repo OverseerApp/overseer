@@ -192,7 +192,10 @@ public static class Program
     {
       var request = Deserialize<StopAnalysisRequest>(message.Params!.Value);
       if (analyzers.TryRemove(request.AnalyzerId, out var analyzer))
+      {
         await analyzer.StopAsync(connection.ConnectionToken);
+        await analyzer.DisposeAsync();
+      }
 
       return (object?)null;
     });
