@@ -21,40 +21,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v2
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v2
-        with:
-          node-version: '20'
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v2
-        with:
-          dotnet-version: '10.x'
-
-      - name: Build Angular project
-        run: |
-          npm version ${{ github.event.inputs.release_version }} --no-git-tag-version
-          sed -i 's/appVersion.*,/appVersion: "${{ github.event.inputs.release_version }}",/' src/environments/versions.ts   
-          npm ci
-          npm run build
-        working-directory: src/Overseer.Client
-
-      - name: Build .NET project
-        run: |
-          dotnet restore
-          dotnet build --configuration Release --no-restore /p:Version=${{ github.event.inputs.release_version }}
-        working-directory: src/Overseer.Server
-
-      - name: Publish plugin host next to the server
-        run: dotnet publish src/Overseer.PluginHost/Overseer.PluginHost.csproj --configuration Release /p:Version=${{ github.event.inputs.release_version }} -o src/Overseer.Server/bin/Release/net10.0/Overseer.PluginHost
-
-      - name: Copy Angular project build to output
-        run: cp -r ./src/Overseer.Client/dist/overseer.client/* ./src/Overseer.Server/bin/Release/net10.0
-
-      - name: Create Server Build Artifacts
-        run: zip -r overseer_server.zip *
-        working-directory: src/Overseer.Server/bin/Release/net10.0
-
       - name: Check if prerelease
         id: check_prerelease
         run: |
@@ -85,19 +51,7 @@ jobs:
             docker run -d -p 9000:9000 -v overseer-data:/data ghcr.io/overseerapp/overseer:${{ github.event.inputs.release_version }}
             ```
 
-            The `overseer_server_*.zip` archive contains the same assemblies for hosts that prefer to
-            run `dotnet Overseer.Server.dll` themselves; set `ASPNETCORE_URLS` and, if the install
-            directory is not writable, `OVERSEER_PLUGINS_PATH`.
-
-      - name: Upload Release Asset - Server
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: src/Overseer.Server/bin/Release/net10.0/overseer_server.zip
-          asset_name: overseer_server_${{ github.event.inputs.release_version }}.zip
-          asset_content_type: application/zip
+            With compose, `docker compose pull && docker compose up -d` is enough.
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

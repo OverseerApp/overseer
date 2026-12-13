@@ -14,12 +14,4 @@ export class FeaturesService {
   supportsAiMonitoring(): Observable<boolean> {
     return this.http.get<boolean>(this.getEndpoint('ai-monitoring'));
   }
-
-  /**
-   * Returns true when the host platform supports auto updating.
-   * E.g. linux running overseer as a system service.
-   */
-  canAutoUpdate(): Observable<boolean> {
-    return this.http.get<boolean>(this.getEndpoint('auto-update'));
-  }
 }

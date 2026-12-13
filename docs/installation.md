@@ -165,8 +165,14 @@ docker run -d --name overseer -p 9000:9000 -v overseer-data:/data --restart unle
 
 With compose, `docker compose pull && docker compose up -d` is enough.
 
-The in-app **Settings > About** page reports when a newer release exists but cannot install it: an
-image cannot replace itself from the inside. Pull the new tag instead.
+Your printers, accounts, and plugins all live in the `overseer-data` volume, so recreating the
+container from a newer image keeps them. The database is migrated automatically on first start of the
+new version.
+
+The in-app **Settings > About** page reports when a newer release exists and shows the commands to
+run, but it cannot install anything: an image cannot replace itself from the inside. There is no
+in-app restart either — recreating the container is what applies an update, and the container runtime
+does that for you.
 
 ---
 

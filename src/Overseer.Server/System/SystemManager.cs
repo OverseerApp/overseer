@@ -1,18 +1,17 @@
 using log4net;
-using Microsoft.Extensions.Hosting;
 using Octokit;
 using Overseer.Server.Models;
 
 namespace Overseer.Server.System
 {
   /// <summary>
-  /// Update and restart handling for a containerised Overseer.
+  /// Update reporting for a containerised Overseer.
   ///
-  /// The old install script managed a systemd service and could replace the app in place. Overseer now
-  /// runs as a container image, so an update means pulling a new image and a restart means the
-  /// container runtime starting a fresh process; the server no longer shells out to anything.
+  /// Overseer ships as a container image, so an update means pulling a new image and letting the
+  /// container runtime recreate the container. The server cannot replace its own image from the
+  /// inside, so this only reports what is available and the UI shows the command to run.
   /// </summary>
-  public class SystemManager(IHostApplicationLifetime lifetime, IGitHubClient gitHubClient) : ISystemManager
+  public class SystemManager(IGitHubClient gitHubClient) : ISystemManager
   {
     static readonly ILog Log = LogManager.GetLogger(typeof(SystemManager));
 
@@ -25,12 +24,12 @@ namespace Overseer.Server.System
       {
         CurrentVersion = currentVersion,
         UpdateAvailable = false,
-        CanAutoUpdate = CanAutoUpdate(),
       };
 
       try
       {
-        // Find the latest applicable release
+        // GetLatest returns the newest published stable release; GitHub itself excludes drafts and
+        // pre-releases, so a pre-release build will legitimately be told a stable exists.
         var latestRelease = await _gitHubClient.Repository.Release.GetLatest("OverseerApp", "overseer");
         if (latestRelease == null)
         {
@@ -38,34 +37,17 @@ namespace Overseer.Server.System
           return updateInfo;
         }
 
-        var latestVersion = NormalizeVersion(latestRelease.TagName);
-        var currentVersionNormalized = NormalizeVersion(currentVersion);
-
         updateInfo.LatestVersion = latestRelease.TagName;
         updateInfo.ReleaseUrl = latestRelease.HtmlUrl;
         updateInfo.ReleaseNotes = latestRelease.Body;
         updateInfo.PublishedAt = latestRelease.PublishedAt?.UtcDateTime;
-        updateInfo.IsPreRelease = latestRelease.Prerelease;
 
-        // Find the download URL for the server package
-        var serverAsset = latestRelease.Assets?.FirstOrDefault(a =>
-          a.Name != null && a.Name.StartsWith("overseer_server_") && a.Name.EndsWith(".zip")
-        );
-
-        if (serverAsset != null)
-        {
-          updateInfo.DownloadUrl = serverAsset.BrowserDownloadUrl;
-        }
-
-        // Compare versions
-        if (TryCompareVersions(latestVersion, currentVersionNormalized, out var comparison))
+        // Only claim an update when the versions are comparable and the release is genuinely newer.
+        // A mismatch we cannot parse (a locally built image, an unusual tag) must never suggest a
+        // downgrade, so it leaves UpdateAvailable alone.
+        if (TryCompareVersions(NormalizeVersion(latestRelease.TagName), NormalizeVersion(currentVersion), out var comparison))
         {
           updateInfo.UpdateAvailable = comparison > 0;
-        }
-        else
-        {
-          // Fall back to string comparison for non-standard versions
-          updateInfo.UpdateAvailable = !string.Equals(latestVersion, currentVersionNormalized, StringComparison.OrdinalIgnoreCase);
         }
 
         Log.Info(
@@ -74,32 +56,14 @@ namespace Overseer.Server.System
       }
       catch (Exception ex)
       {
+        // Rate limits and network trouble are expected here; surface it so the UI can say "couldn't
+        // check" instead of implying the user is up to date.
         Log.Error("Error checking for updates", ex);
+        updateInfo.CheckFailed = true;
       }
 
       return updateInfo;
     }
-
-    public void InitiateUpdate(string version) =>
-      throw new NotSupportedException(
-        $"Overseer is updated by pulling a new container image: docker pull ghcr.io/overseerapp/overseer:{version} && docker restart <container>."
-      );
-
-    /// <summary>
-    /// Stops the application so the container runtime starts a fresh process. Without a restart
-    /// policy the container simply exits, which is what a stopped service used to mean.
-    /// </summary>
-    public void InitiateRestart()
-    {
-      Log.Info("Restart requested; stopping the application so the container runtime can start a new one.");
-      lifetime.StopApplication();
-    }
-
-    /// <summary>
-    /// The server cannot replace its own image from the inside, so the UI should point at the
-    /// container image tag instead of offering an in-place update.
-    /// </summary>
-    public bool CanAutoUpdate() => false;
 
     private static string NormalizeVersion(string? version)
     {

@@ -1,7 +1,7 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { rxResource } from '@angular/core/rxjs-interop';
 import { I18NextPipe } from 'angular-i18next';
-import { map } from 'rxjs';
+import { map, tap } from 'rxjs';
 import { CardSectionComponent } from '../../components/card-section/card-section.component';
 import { HelpComponent } from '../../components/help/help.component';
 import { SettingsService } from '../../services/settings.service';
@@ -17,8 +17,7 @@ export class AboutComponent {
   private settingsService = inject(SettingsService);
   private updateService = inject(SystemService);
 
-  isUpdating = signal(false);
-  updateError = signal<string | undefined>(undefined);
+  private refreshUpdateCheck = signal(false);
   updatedDismissed = signal(false);
 
   applicationInfo = rxResource({
@@ -27,43 +26,32 @@ export class AboutComponent {
 
   updateInfo = rxResource({
     stream: () =>
-      this.updateService.checkForUpdates().pipe(
+      this.updateService.checkForUpdates(this.refreshUpdateCheck()).pipe(
+        tap(() => this.refreshUpdateCheck.set(false)),
         map((info) => {
-          const dismissedVersion = sessionStorage.getItem(AboutComponent.UpdateVersionDismissed);
-          if (info.latestVersion === dismissedVersion) {
-            this.updatedDismissed.set(true);
-          }
+          // Only stay dismissed for the exact version that was dismissed, so a later release still
+          // gets announced.
+          this.updatedDismissed.set(info.latestVersion === sessionStorage.getItem(AboutComponent.UpdateVersionDismissed));
           return info;
         })
       ),
   });
 
-  installUpdate() {
-    const updateInfo = this.updateInfo.value();
-    if (!updateInfo?.latestVersion) {
-      return;
+  /**
+   * The commands that actually update a containerised Overseer. The server cannot pull its own image,
+   * so the best we can do is hand the user something copyable.
+   */
+  updateCommands = computed(() => {
+    const version = this.updateInfo.value()?.latestVersion;
+    if (!version) {
+      return [];
     }
+    return [`docker pull ghcr.io/overseerapp/overseer:${version}`, 'docker compose pull && docker compose up -d'];
+  });
 
-    this.isUpdating.set(true);
-    this.updateError.set(undefined);
-
-    this.updateService.installUpdate(updateInfo.latestVersion).subscribe({
-      next: (result) => {
-        if (result.success) {
-          // The application will restart, show a message
-          this.updateError.set(result.message);
-          this.updatedDismissed.set(true);
-        } else {
-          this.updateError.set(result.message || 'Update failed');
-        }
-        this.isUpdating.set(false);
-      },
-      error: (error) => {
-        console.error('Failed to install update:', error);
-        this.updateError.set(error.error?.message || 'Failed to install update');
-        this.isUpdating.set(false);
-      },
-    });
+  checkAgain() {
+    this.refreshUpdateCheck.set(true);
+    this.updateInfo.reload();
   }
 
   openReleaseUrl() {
@@ -94,7 +82,12 @@ export class AboutComponent {
   }
 
   dismissUpdateMessage() {
+    const latestVersion = this.updateInfo.value()?.latestVersion;
+    if (!latestVersion) {
+      return;
+    }
+
     this.updatedDismissed.set(true);
-    sessionStorage.setItem(AboutComponent.UpdateVersionDismissed, this.updateInfo.value()?.latestVersion || '');
+    sessionStorage.setItem(AboutComponent.UpdateVersionDismissed, latestVersion);
   }
 }

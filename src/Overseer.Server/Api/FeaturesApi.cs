@@ -1,5 +1,4 @@
 using Overseer.Server.Plugins;
-using Overseer.Server.System;
 
 namespace Overseer.Server.Api;
 
@@ -14,8 +13,6 @@ public static class FeaturesApi
     group.MapGet("/ai-monitoring", (PluginRuntimeManager pluginRuntimeManager) =>
       Results.Ok(pluginRuntimeManager.Runtimes.Any(r => r.Manifest.Capabilities.HasFlag(Overseer.Server.Integration.PluginCapabilities.FailureDetectionAnalyzer)))
     );
-
-    group.MapGet("/auto-update", (ISystemManager systemService) => Results.Ok(systemService.CanAutoUpdate()));
 
     return builder;
   }

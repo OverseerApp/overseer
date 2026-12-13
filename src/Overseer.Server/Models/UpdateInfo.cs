@@ -21,19 +21,15 @@ namespace Overseer.Server.Models
     public bool UpdateAvailable { get; set; }
 
     /// <summary>
-    /// Indicates if the current platform supports auto-update
+    /// True when the check could not be completed, so the absence of an update means nothing.
+    /// Distinguishes "you are current" from "we couldn't reach GitHub".
     /// </summary>
-    public bool CanAutoUpdate { get; set; }
+    public bool CheckFailed { get; set; }
 
     /// <summary>
     /// The URL to the release page on GitHub
     /// </summary>
     public string? ReleaseUrl { get; set; }
-
-    /// <summary>
-    /// The URL to download the release asset
-    /// </summary>
-    public string? DownloadUrl { get; set; }
 
     /// <summary>
     /// Release notes/body from the GitHub release
@@ -44,20 +40,5 @@ namespace Overseer.Server.Models
     /// The date the release was published
     /// </summary>
     public DateTime? PublishedAt { get; set; }
-
-    /// <summary>
-    /// Indicates if the release is a pre-release
-    /// </summary>
-    public bool IsPreRelease { get; set; }
-  }
-
-  /// <summary>
-  /// Represents the result of an update operation
-  /// </summary>
-  public class UpdateResult
-  {
-    public bool Success { get; set; }
-    public string? Message { get; set; }
-    public string? Version { get; set; }
   }
 }

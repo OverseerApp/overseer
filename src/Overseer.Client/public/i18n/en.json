@@ -310,17 +310,11 @@
   "jobCancelled": "Job Cancelled",
   "jobPaused": "Job Paused",
   "updates": {
-    "checking": "Checking for updates...",
     "available": "Update Available",
-    "newVersionAvailable": "Version {{version}} is available for download.",
-    "preRelease": "Pre-release",
-    "installUpdate": "Install Update",
+    "newVersionAvailable": "Version {{version}} is available.",
     "viewRelease": "View Release Notes",
-    "manualUpdateRequired": "Auto-update is not available on this platform. Please update manually by downloading the latest release.",
-    "upToDate": "You are running the latest version.",
-    "checkAgain": "Check for updates",
-    "installing": "Installing update...",
-    "installSuccess": "Update installed successfully. The application will restart.",
-    "installFailed": "Failed to install update."
+    "checkAgain": "Check again",
+    "checkFailed": "Overseer could not check for updates.",
+    "dockerHint": "Overseer runs in a container and cannot update itself. Pull the new image and recreate the container:"
   }
 }
