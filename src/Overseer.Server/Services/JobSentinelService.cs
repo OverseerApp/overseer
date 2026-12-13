@@ -24,9 +24,7 @@ public sealed class JobSentinelService(
 
   protected override async Task ExecuteAsync(CancellationToken stoppingToken)
   {
-    await TrackMonitoringRestarts(stoppingToken);
-    await TrackJobNotifications(stoppingToken);
-    await Task.Delay(Timeout.Infinite, stoppingToken);
+    await Task.WhenAll(TrackMonitoringRestarts(stoppingToken), TrackJobNotifications(stoppingToken));
   }
 
   private async Task TrackMonitoringRestarts(CancellationToken stoppingToken)
@@ -131,6 +129,12 @@ public sealed class JobSentinelService(
   {
     var machineRepository = dataContext.Repository<Machine>();
     var machine = machineRepository.GetById(job.MachineId);
+    if (machine is null)
+    {
+      log.Info($"Machine {job.MachineId} no longer exists. Sentinel not created for job {job.Id}");
+      return;
+    }
+
     if (machine.Disabled)
     {
       log.Info($"Machine {machine.Name} is disabled. Sentinel not created for job {job.Id}");

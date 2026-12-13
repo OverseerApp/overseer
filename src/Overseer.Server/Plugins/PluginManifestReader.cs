@@ -21,12 +21,25 @@ public static class PluginManifestReader
   public static string PathFor(string pluginDirectory) => Path.Combine(pluginDirectory, FileName);
 
   /// <summary>
+  /// Comparison for path containment checks. Linux filesystems are case-sensitive, so a sibling that
+  /// differs only by case is a different directory and must not pass a case-insensitive prefix check.
+  /// </summary>
+  internal static StringComparison PathComparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+  /// <summary>
   /// Reads a manifest, returning null when it is missing or unreadable.
   /// </summary>
-  public static PluginManifest? TryRead(string pluginDirectory)
+  public static PluginManifest? TryRead(string pluginDirectory) => TryRead(pluginDirectory, out _);
+
+  /// <summary>
+  /// Reads a manifest, returning null when it is missing or unreadable. <paramref name="exists"/>
+  /// tells the two apart: a manifest that exists but cannot be read is a broken plugin, not a remnant.
+  /// </summary>
+  public static PluginManifest? TryRead(string pluginDirectory, out bool exists)
   {
     var path = PathFor(pluginDirectory);
-    if (!File.Exists(path))
+    exists = File.Exists(path);
+    if (!exists)
       return null;
 
     try
@@ -63,7 +76,7 @@ public static class PluginManifestReader
     {
       var root = Path.GetFullPath(pluginDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
       var entry = Path.GetFullPath(Path.Combine(pluginDirectory, manifest.Entry));
-      if (!entry.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+      if (!entry.StartsWith(root, PathComparison))
         errors.Add($"Manifest 'entry' resolves outside the plugin directory: {manifest.Entry}");
       else if (!File.Exists(entry))
         errors.Add($"Manifest 'entry' does not exist: {manifest.Entry}");

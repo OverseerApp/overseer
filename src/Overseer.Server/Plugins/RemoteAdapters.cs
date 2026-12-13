@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Overseer.PluginHost.Protocol;
 using Overseer.Server.Integration.Automation;
+using Overseer.Server.Integration.Common;
 using Overseer.Server.Integration.Machines;
 
 namespace Overseer.Server.Plugins;
@@ -19,7 +20,8 @@ sealed class RemoteMachineProvider(
   string providerId,
   string machineType,
   Func<JsonRpcConnection> connection,
-  Action notifyAlive
+  Action notifyAlive,
+  Action<string> onDisposed
 ) : IMachineProvider
 {
   readonly SemaphoreSlim _lifecycle = new(1, 1);
@@ -164,23 +166,45 @@ sealed class RemoteMachineProvider(
     await sink.PublishAsync(status, cancellationToken);
   }
 
-  public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+  public async ValueTask DisposeAsync()
+  {
+    await StopAsync();
+
+    // Unregistered so the runtime stops routing statuses to it by machine id and does not restore it.
+    onDisposed(providerId);
+  }
 }
 
 /// <summary>
 /// Server-side stand-in for a plugin's configuration provider.
 /// </summary>
-sealed class RemoteMachineConfigurationProvider(string machineType, JsonRpcConnection connection, Action notifyAlive) : IMachineConfigurationProvider
+sealed class RemoteMachineConfigurationProvider(
+  string machineType,
+  JsonRpcConnection connection,
+  Action notifyAlive,
+  CertificateRejectionTracker certificateRejections
+) : IMachineConfigurationProvider
 {
   public string MachineType { get; } = machineType;
 
   public async Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default)
   {
-    var response = await connection.InvokeAsync(
-      RpcMethods.ConfigureMachine,
-      new ConfigureMachineRequest(machineType, JsonSerializer.SerializeToElement(machine, RpcJson.Options)),
-      cancellationToken
-    );
+    var mark = certificateRejections.Mark();
+    JsonElement response;
+    try
+    {
+      response = await connection.InvokeAsync(
+        RpcMethods.ConfigureMachine,
+        new ConfigureMachineRequest(machineType, JsonSerializer.SerializeToElement(machine, RpcJson.Options)),
+        cancellationToken
+      );
+    }
+    catch (RpcRemoteException) when (certificateRejections.RejectedSince(mark) is { } certificate)
+    {
+      // The plugin failed because the server refused the printer's certificate. Report it the way the
+      // client expects so the user can choose to trust it and retry.
+      throw new OverseerException("certificate_exception", certificate);
+    }
 
     notifyAlive();
 

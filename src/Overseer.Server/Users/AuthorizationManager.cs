@@ -15,18 +15,19 @@ public class AuthorizationManager(IUserManager userManager, IMachineManager mach
       return new() { State = InitializationState.Admin };
     }
 
+    // Once machines exist the installation is set up; a plugin that is restarting, parked or
+    // incompatible must not push users back into the setup flow.
+    if (machineManager.GetMachines().Count > 0)
+    {
+      return new() { State = InitializationState.Initialized };
+    }
+
     var machineTypes = machineManager.GetMachineMetadata();
     if (machineTypes.Count == 0)
     {
       return new() { State = InitializationState.Plugins };
     }
 
-    var machineCounts = machineManager.GetMachines();
-    if (machineCounts.Count == 0)
-    {
-      return new() { State = InitializationState.Machines };
-    }
-
-    return new() { State = InitializationState.Initialized };
+    return new() { State = InitializationState.Machines };
   }
 }

@@ -24,10 +24,8 @@ export type Machine = {
   tools: MachineTool[];
   sortIndex: number;
   properties: Record<string, unknown>;
+  name?: string;
   webcamUrl?: string;
   webcamOrientation?: WebcamOrientation;
-  ['name']?: string;
-  ['webcamUrl']?: string;
-  ['webcamOrientation']?: WebcamOrientation;
-  ['disabled']?: boolean;
+  disabled?: boolean;
 };

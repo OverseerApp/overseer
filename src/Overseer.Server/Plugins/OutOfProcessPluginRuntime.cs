@@ -24,8 +24,14 @@ public sealed class OutOfProcessPluginRuntime(
 
   static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(60);
 
+  /// <summary>
+  /// How long the plugin's Initialize/StartAsync may take. Generous because analyzers load models there.
+  /// </summary>
+  static readonly TimeSpan InitializeTimeout = TimeSpan.FromMinutes(2);
+
   readonly ConcurrentDictionary<string, RemoteMachineProvider> _providers = [];
   readonly ConcurrentDictionary<string, RemoteFailureDetectionAnalyzer> _analyzers = [];
+  readonly CertificateRejectionTracker _certificateRejections = new();
   readonly SemaphoreSlim _gate = new(1, 1);
   PluginProcessSupervisor? _supervisor;
   IReadOnlyList<MachineTypeDescriptor> _machineTypes = [];
@@ -69,30 +75,7 @@ public sealed class OutOfProcessPluginRuntime(
 
       try
       {
-        var connection = await _supervisor.StartAsync(cancellationToken);
-        connection.SetNotificationHandler(message => HandleNotificationAsync(message));
-        connection.RegisterHandler(RpcMethods.GetSettings, HandleGetSettingsAsync);
-        connection.RegisterHandler(RpcMethods.SetSettings, HandleSetSettingsAsync);
-        connection.RegisterHandler(RpcMethods.RemoveSettings, HandleRemoveSettingsAsync);
-        connection.RegisterHandler(RpcMethods.CertificateException, HandleCertificateExceptionAsync);
-
-        var response = await connection.InvokeAsync(
-          RpcMethods.Initialize,
-          new InitializeRequest(
-            manifest.Id,
-            PluginContract.Version,
-            manifest.Capabilities,
-            // The host reads and writes settings through the server, so the directory is only a hint.
-            null
-          ),
-          cancellationToken
-        );
-
-        var initialized = response.Deserialize<InitializeResponse>(RpcJson.Options)
-          ?? throw new PluginLoadException(manifest.Id, "The plugin host returned no initialization data.");
-
-        _machineTypes = initialized.MachineTypes;
-        _capabilities = initialized.Capabilities;
+        await ConnectAndInitializeAsync(_supervisor, cancellationToken);
 
         State = PluginState.Running;
         StatusMessage = null;
@@ -104,7 +87,13 @@ public sealed class OutOfProcessPluginRuntime(
         StatusMessage = ex.Message;
         Log.Error($"Failed to load plugin {manifest.Id} out of process", ex);
         await UnloadCoreAsync();
-        throw;
+
+        if (ex is PluginLoadException || (ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+          throw;
+
+        // Callers keep a failed runtime (so the UI can show why and offer a restart) only for load
+        // failures; an RPC or I/O error from initialization is one too.
+        throw new PluginLoadException(manifest.Id, ex.Message, ex);
       }
     }
     finally
@@ -141,7 +130,7 @@ public sealed class OutOfProcessPluginRuntime(
     RequireConnection();
 
     var providerId = NextId("provider");
-    var provider = new RemoteMachineProvider(providerId, machineType, RequireConnection, NotifyAlive);
+    var provider = new RemoteMachineProvider(providerId, machineType, RequireConnection, NotifyAlive, id => _providers.TryRemove(id, out _));
     _providers[providerId] = provider;
 
     // Fail fast if the plugin cannot serve this machine type; StartAsync does the real work later.
@@ -162,7 +151,7 @@ public sealed class OutOfProcessPluginRuntime(
       return Task.FromResult<IMachineConfigurationProvider?>(null);
 
     return Task.FromResult<IMachineConfigurationProvider?>(
-      new RemoteMachineConfigurationProvider(machineType, connection, NotifyAlive)
+      new RemoteMachineConfigurationProvider(machineType, connection, NotifyAlive, _certificateRejections)
     );
   }
 
@@ -221,22 +210,7 @@ public sealed class OutOfProcessPluginRuntime(
         return false;
       }
 
-      var connection = await _supervisor.StartAsync(cancellationToken);
-      connection.SetNotificationHandler(message => HandleNotificationAsync(message));
-      connection.RegisterHandler(RpcMethods.GetSettings, HandleGetSettingsAsync);
-      connection.RegisterHandler(RpcMethods.SetSettings, HandleSetSettingsAsync);
-      connection.RegisterHandler(RpcMethods.RemoveSettings, HandleRemoveSettingsAsync);
-      connection.RegisterHandler(RpcMethods.CertificateException, HandleCertificateExceptionAsync);
-
-      var response = await connection.InvokeAsync(
-        RpcMethods.Initialize,
-        new InitializeRequest(Manifest.Id, PluginContract.Version, Manifest.Capabilities, null),
-        cancellationToken
-      );
-
-      var initialized = response.Deserialize<InitializeResponse>(RpcJson.Options)!;
-      _machineTypes = initialized.MachineTypes;
-      _capabilities = initialized.Capabilities;
+      await ConnectAndInitializeAsync(_supervisor, cancellationToken);
 
       State = PluginState.Running;
       StatusMessage = null;
@@ -247,6 +221,51 @@ public sealed class OutOfProcessPluginRuntime(
     {
       _gate.Release();
     }
+  }
+
+  /// <summary>
+  /// Completes the handshake, registers the server's handlers and initializes the plugin. The
+  /// handlers go in before Initialize because the plugin may read its settings while it initializes.
+  /// </summary>
+  async Task ConnectAndInitializeAsync(PluginProcessSupervisor supervisor, CancellationToken cancellationToken)
+  {
+    var connection = await supervisor.StartAsync(cancellationToken);
+    connection.SetNotificationHandler(message => HandleNotificationAsync(message));
+    connection.RegisterHandler(RpcMethods.GetSettings, HandleGetSettingsAsync);
+    connection.RegisterHandler(RpcMethods.SetSettings, HandleSetSettingsAsync);
+    connection.RegisterHandler(RpcMethods.RemoveSettings, HandleRemoveSettingsAsync);
+    connection.RegisterHandler(RpcMethods.CertificateException, HandleCertificateExceptionAsync);
+
+    // The handshake has its own timeout, but the host keeps heartbeating while plugin code runs, so
+    // the watchdog would never catch an Initialize that hangs.
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+    timeout.CancelAfter(InitializeTimeout);
+
+    JsonElement response;
+    try
+    {
+      response = await connection.InvokeAsync(
+        RpcMethods.Initialize,
+        new InitializeRequest(
+          Manifest.Id,
+          PluginContract.Version,
+          Manifest.Capabilities,
+          // The host reads and writes settings through the server, so the directory is only a hint.
+          null
+        ),
+        timeout.Token
+      );
+    }
+    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+    {
+      throw new PluginLoadException(Manifest.Id, $"The plugin did not finish initializing within {InitializeTimeout.TotalSeconds:0} seconds.");
+    }
+
+    var initialized = response.Deserialize<InitializeResponse>(RpcJson.Options)
+      ?? throw new PluginLoadException(Manifest.Id, "The plugin host returned no initialization data.");
+
+    _machineTypes = initialized.MachineTypes;
+    _capabilities = initialized.Capabilities;
   }
 
   /// <summary>
@@ -411,9 +430,8 @@ public sealed class OutOfProcessPluginRuntime(
 
   async Task UnloadCoreAsync()
   {
-    foreach (var provider in _providers.Values)
-      await provider.DisposeAsync();
-
+    // The process is going away, so there is nothing to stop plugin-side; the providers only need
+    // to stop routing statuses.
     _providers.Clear();
 
     // Analyzers belong to their job sentinels, which stop and dispose them; once the process is gone
@@ -474,7 +492,12 @@ public sealed class OutOfProcessPluginRuntime(
     if (details is null)
       return Task.FromResult<object?>(false);
 
-    return Task.FromResult<object?>(certificateNotifier.IsExcluded(details.Thumbprint));
+    if (certificateNotifier.IsExcluded(details.Thumbprint))
+      return Task.FromResult<object?>(true);
+
+    // Remembered so a configuration request that fails because of it can ask the user to trust it.
+    _certificateRejections.Record(details);
+    return Task.FromResult<object?>(false);
   }
 
   public async ValueTask DisposeAsync() => await UnloadAsync();

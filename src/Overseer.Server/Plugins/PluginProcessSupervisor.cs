@@ -22,6 +22,11 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
   /// </summary>
   static readonly TimeSpan HeartbeatTimeout = TimeSpan.FromSeconds(45);
 
+  /// <summary>
+  /// How long a restarted plugin must stay connected before its crashes stop counting toward parking.
+  /// </summary>
+  static readonly TimeSpan StableInterval = TimeSpan.FromMinutes(5);
+
   static readonly TimeSpan[] Backoff = [TimeSpan.Zero, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(60)];
 
   const int MaxConsecutiveFailures = 5;
@@ -34,6 +39,7 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
   JsonRpcConnection? _connection;
   string? _nonce;
   DateTime _lastHeartbeat;
+  DateTime _connectedAt;
   int _consecutiveFailures;
   int _restartCount;
   Task? _watchdogTask;
@@ -106,10 +112,12 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
       // same stream and desynchronize the framing.
       _connection.TransportFailed += reason => OnConnectionLost($"The plugin connection closed: {reason}");
       _lastHeartbeat = DateTime.UtcNow;
+      _connectedAt = _lastHeartbeat;
 
+      // The failure count is not reset here: a plugin that connects and then crashes again would
+      // otherwise never back off or get parked. The watchdog resets it once the plugin stays up.
       _watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
       _watchdogTask = Task.Run(() => WatchdogAsync(_watchdogCts.Token));
-      _consecutiveFailures = 0;
 
       Log.Info($"Started plugin host for '{PluginId}' (pid {_process.Id}).");
       return _connection;
@@ -277,6 +285,9 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
           OnConnectionLost("The plugin stopped responding to heartbeats.");
           return;
         }
+
+        if (_consecutiveFailures > 0 && DateTime.UtcNow - _connectedAt >= StableInterval)
+          _consecutiveFailures = 0;
       }
     }
     catch (OperationCanceledException)

@@ -66,13 +66,11 @@ public static class Program
       httpFactory.Create
     );
 
-    var descriptor = plugin.Initialize(context);
-
     var providers = new ProviderRegistry();
     var analyzers = new AnalyzerRegistry();
     var shutdown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    RegisterHandlers(connection, plugin, descriptor, providers, analyzers, shutdown);
+    RegisterHandlers(connection, plugin, context, providers, analyzers, shutdown);
 
     // Announce ourselves with the nonce only once every handler is in place. The server treats the
     // ready frame as "you may call me now", and it also proves this peer is the one the server is
@@ -96,16 +94,33 @@ public static class Program
   static void RegisterHandlers(
     JsonRpcConnection connection,
     IOverseerPlugin plugin,
-    PluginDescriptor descriptor,
+    IPluginContext context,
     ProviderRegistry providers,
     AnalyzerRegistry analyzers,
     TaskCompletionSource shutdown
   )
   {
-    connection.RegisterHandler(RpcMethods.Initialize, _ =>
+    // The plugin is initialized and started only when the server asks. Its context reads settings
+    // from the server, and the server registers those handlers after the handshake and before it
+    // sends Initialize, so running plugin code any earlier would fail those calls.
+    Task<PluginDescriptor>? initialization = null;
+    var initializationGate = new Lock();
+
+    async Task<PluginDescriptor> InitializePluginAsync()
     {
+      var descriptor = plugin.Initialize(context);
+      await plugin.StartAsync(connection.ConnectionToken);
+      return descriptor;
+    }
+
+    connection.RegisterHandler(RpcMethods.Initialize, async _ =>
+    {
+      lock (initializationGate)
+        initialization ??= InitializePluginAsync();
+
+      var descriptor = await initialization;
       var machineTypes = descriptor.Capabilities.HasFlag(PluginCapabilities.MachineProvider) ? plugin.GetMachineTypes() : [];
-      return Task.FromResult<object?>(new InitializeResponse(descriptor, machineTypes, descriptor.Capabilities));
+      return new InitializeResponse(descriptor, machineTypes, descriptor.Capabilities);
     });
 
     connection.RegisterHandler(RpcMethods.GetMachineTypes, _ => Task.FromResult<object?>(plugin.GetMachineTypes()));

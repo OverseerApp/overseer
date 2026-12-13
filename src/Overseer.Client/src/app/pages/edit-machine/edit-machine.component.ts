@@ -38,11 +38,9 @@ export class EditMachineComponent {
     if (this.allMachineMetadata.isLoading()) return undefined;
     if (this.allMachineMetadata.error()) return undefined;
 
-    console.log('All machine metadata:', this.allMachineMetadata.value());
     let machine = this.machine();
     if (!machine?.machineType) return undefined;
 
-    console.log('Current machine type:', machine.machineType);
     return this.allMachineMetadata.value()?.[machine.machineType];
   });
 
@@ -67,6 +65,8 @@ export class EditMachineComponent {
       var machine = machines.find((m) => m.id === this.machine()?.id);
       if (machine) {
         this.machine.set(machine);
+        // Enable/Disable monitoring changes the machine outside the form, so save() must not revert it.
+        this.form?.get('disabled')?.setValue(machine.disabled ?? false, { emitEvent: false });
       }
     });
   }

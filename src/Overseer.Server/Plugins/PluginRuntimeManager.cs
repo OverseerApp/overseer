@@ -40,17 +40,37 @@ public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginRuntim
 
     foreach (var directory in directories)
     {
-      var manifest = PluginManifestReader.TryRead(directory);
+      var manifest = PluginManifestReader.TryRead(directory, out var manifestExists);
 
       // A directory with no manifest is not a plugin, or is the remnant of an interrupted uninstall.
-      if (manifest is null)
+      if (!manifestExists)
       {
         Log.Warn($"Removing plugin directory without a manifest: {directory}");
         TryDelete(directory);
         continue;
       }
 
-      await LoadDirectoryAsync(directory, cancellationToken);
+      // A manifest that exists but cannot be read may be a transient I/O or permission problem, or a
+      // corrupted file. Either way the installed plugin is left alone rather than deleted.
+      if (manifest is null)
+      {
+        Log.Error($"The plugin manifest in {directory} could not be read; the plugin was not loaded.");
+        continue;
+      }
+
+      // One broken plugin must not keep the ones after it from loading.
+      try
+      {
+        await LoadDirectoryAsync(directory, cancellationToken);
+      }
+      catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+      {
+        throw;
+      }
+      catch (Exception ex)
+      {
+        Log.Error($"Failed to load plugin {manifest.Id} from {directory}", ex);
+      }
     }
 
     RebuildMachineTypeIndex();

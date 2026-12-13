@@ -34,8 +34,8 @@ export const accessLevels: DisplayOption<AccessLevel>[] = [
 
 export const webCamOrientations: DisplayOption<string>[] = [
   new DisplayOption('default', 'Default'),
-  new DisplayOption('flipVertically', 'Flipped Vertically'),
-  new DisplayOption('flipHorizontally', 'Flipped Horizontally'),
+  new DisplayOption('flipVertically', 'FlippedVertically'),
+  new DisplayOption('flipHorizontally', 'FlippedHorizontally'),
 ];
 
 export const themes = ['blue', 'indigo', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'teal', 'cyan'];

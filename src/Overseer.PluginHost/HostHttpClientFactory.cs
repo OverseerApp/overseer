@@ -49,12 +49,18 @@ sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
       return true;
 
     var thumbprint = certificate.GetCertHashString();
-    if (_exclusions.Contains(thumbprint))
-      return true;
+    lock (_gate)
+    {
+      if (_exclusions.Contains(thumbprint))
+        return true;
+    }
 
+    // Asked outside the lock: the round-trip blocks, and other handshakes must not wait on it.
     if (AskServerAboutCertificate(certificate))
     {
-      _exclusions.Add(thumbprint);
+      lock (_gate)
+        _exclusions.Add(thumbprint);
+
       return true;
     }
 

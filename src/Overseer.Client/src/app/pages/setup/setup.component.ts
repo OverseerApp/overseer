@@ -54,7 +54,6 @@ export class SetupComponent {
       const lastNav = this.router.lastSuccessfulNavigation();
       if (!lastNav) return;
 
-      console.log('Last navigation state:', lastNav.extras.state);
       const initializationStatus = lastNav.extras.state as InitializationStatus | undefined;
       this.step.set(initializationStatus?.state ?? 'Admin');
     });
@@ -88,6 +87,17 @@ export class SetupComponent {
       .subscribe({
         error: () => this.adminForm.enable(),
       });
+  }
+
+  handlePluginsInstalled(): void {
+    // Analyzer-only plugins add no machine types, and the machine step cannot be completed without one.
+    this.machinesService.getMachineMetadata().subscribe((metadata) => {
+      if (Object.keys(metadata ?? {}).length > 0) {
+        this.step.set('Machines');
+      } else {
+        this.toastsService.show({ type: 'warning', message: 'pages.setup.noMachineTypes' });
+      }
+    });
   }
 
   handleMachineSubmit(createAnother: boolean): void {

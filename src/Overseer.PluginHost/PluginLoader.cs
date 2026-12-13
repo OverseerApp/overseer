@@ -35,6 +35,14 @@ sealed class PluginAssemblyLoadContext(string entryAssemblyPath, Assembly shared
     _loaded[assemblyName.Name!] = assembly;
     return assembly;
   }
+
+  // Native libraries shipped under runtimes/<rid>/native (ONNX Runtime, Emgu.CV) are not on the
+  // host's probing paths, so they are resolved from the plugin's deps.json as well.
+  protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+  {
+    var path = _resolver.ResolveUnmanagedDllToPath(unmanagedDllName);
+    return path is null ? IntPtr.Zero : LoadUnmanagedDllFromPath(path);
+  }
 }
 
 static class PluginLoader

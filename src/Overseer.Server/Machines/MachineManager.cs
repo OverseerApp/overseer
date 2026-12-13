@@ -1,6 +1,7 @@
 ﻿using System.Text.Json;
 using Overseer.Server.Channels;
 using Overseer.Server.Data;
+using Overseer.Server.Integration.Common;
 using Overseer.Server.Integration.Machines;
 using Overseer.Server.Models;
 
@@ -31,11 +32,14 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
         if (string.IsNullOrWhiteSpace(m.MachineType))
           return m;
 
-        var machineMetadata = allMetadata[m.MachineType].ToDictionary(md => md.PropertyName, md => md);
+        // Without metadata (plugin faulted, restarting or incompatible) sensitivity is unknown, so every value is masked.
+        var machineMetadata = allMetadata.TryGetValue(m.MachineType, out var typeMetadata)
+          ? typeMetadata.ToDictionary(md => md.PropertyName, md => md)
+          : null;
         var masked = new MachinePropertyBag();
         foreach (var p in m.Properties)
         {
-          if (machineMetadata.TryGetValue(p.Key, out var metadata) && metadata.IsSensitive)
+          if (machineMetadata is null || (machineMetadata.TryGetValue(p.Key, out var metadata) && metadata.IsSensitive))
           {
             var value = RawText(p.Value);
             masked[p.Key] = JsonSerializer.SerializeToElement(new string('*', value.Length));
@@ -69,10 +73,13 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
 
   public async Task<Machine> UpdateMachine(Machine machine)
   {
-    var existingMachine = GetMachine(machine.Id) ?? throw new OverflowException($"Machine with id {machine.Id} not found.");
+    var existingMachine = GetMachine(machine.Id) ?? throw new OverseerException("machine_not_found");
 
     var allMetadata = _machineProviderManager.GetMachineMetadata();
-    var machineMetadata = allMetadata[existingMachine.MachineType!].ToDictionary(md => md.PropertyName, md => md);
+    if (!allMetadata.TryGetValue(existingMachine.MachineType!, out var typeMetadata))
+      throw new OverseerException("machine_provider_unavailable");
+
+    var machineMetadata = typeMetadata.ToDictionary(md => md.PropertyName, md => md);
 
     // if any of the sensitive properties contains *s then we should keep the existing value instead of updating it with the masked value
     var preserved = new MachinePropertyBag();

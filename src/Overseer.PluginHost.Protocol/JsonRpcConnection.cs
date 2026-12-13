@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Threading.Channels;
 
 namespace Overseer.PluginHost.Protocol;
 
 /// <summary>
 /// Multiplexes JSON-RPC over a single duplex stream. Either side may call the other, and either side
 /// may fire notifications, so requests are correlated by id and dispatched on background tasks.
+/// Notifications are delivered in the order they arrived.
 ///
 /// A single reader task owns the inbound stream; writes are serialized behind a gate.
 /// </summary>
@@ -14,9 +16,16 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
   readonly SemaphoreSlim _writeGate = new(1, 1);
   readonly ConcurrentDictionary<string, TaskCompletionSource<JsonRpcMessage>> _pending = [];
   readonly Dictionary<string, Func<JsonRpcMessage, Task<object?>>> _handlers = new(StringComparer.Ordinal);
+
+  // Notifications carry state (status frames) whose order matters, so they are delivered one at a
+  // time by a single worker instead of racing each other on the thread pool.
+  readonly Channel<JsonRpcMessage> _notifications = Channel.CreateUnbounded<JsonRpcMessage>(
+    new UnboundedChannelOptions { SingleReader = true, SingleWriter = true }
+  );
   Func<JsonRpcMessage, Task>? _notificationHandler;
   CancellationTokenSource _lifetime = new();
   Task? _readerTask;
+  Task? _notificationTask;
   int _idCounter;
   int _disposed;
 
@@ -31,7 +40,11 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
 
   public void SetNotificationHandler(Func<JsonRpcMessage, Task> handler) => _notificationHandler = handler;
 
-  public void Start() => _readerTask = Task.Run(ReadLoopAsync);
+  public void Start()
+  {
+    _notificationTask = Task.Run(DispatchNotificationsAsync);
+    _readerTask = Task.Run(ReadLoopAsync);
+  }
 
   public async Task<JsonElement> InvokeAsync(string method, object? @params, CancellationToken cancellationToken = default)
   {
@@ -114,9 +127,7 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
         }
         else if (message.IsNotification)
         {
-          var handler = _notificationHandler;
-          if (handler is not null)
-            _ = Task.Run(() => handler(message));
+          _notifications.Writer.TryWrite(message);
         }
       }
     }
@@ -129,6 +140,8 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
       reason = ex.Message;
     }
 
+    _notifications.Writer.TryComplete();
+
     // Fail everything outstanding so callers do not hang forever.
     foreach (var pending in _pending)
       pending.Value.TrySetException(new IOException($"The plugin connection was lost: {reason}"));
@@ -136,6 +149,32 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
     _pending.Clear();
     TransportFailed?.Invoke(reason);
     onTransportError?.Invoke(reason);
+  }
+
+  async Task DispatchNotificationsAsync()
+  {
+    try
+    {
+      await foreach (var message in _notifications.Reader.ReadAllAsync(_lifetime.Token))
+      {
+        var handler = _notificationHandler;
+        if (handler is null)
+          continue;
+
+        try
+        {
+          await handler(message);
+        }
+        catch
+        {
+          // A failing handler must not stop delivery of the notifications behind it.
+        }
+      }
+    }
+    catch (OperationCanceledException)
+    {
+      // The connection is being disposed.
+    }
   }
 
   async Task HandleRequestAsync(JsonRpcMessage message)
@@ -179,6 +218,9 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
     {
       if (_readerTask is not null)
         await _readerTask;
+
+      if (_notificationTask is not null)
+        await _notificationTask;
     }
     catch
     {

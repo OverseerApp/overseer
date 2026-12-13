@@ -24,7 +24,7 @@
         <p class="fw-2">{{ 'pages.setup.installPluginsMessage' | i18next }}</p>
         <app-plugins
           [showInstalledPlugins]="false"
-          (pluginsInstalled)="step.set('Machines')"
+          (pluginsInstalled)="handlePluginsInstalled()"
         />
       }
       @case ('Machines') {

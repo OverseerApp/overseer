@@ -48,7 +48,8 @@ namespace Overseer.Server.Api
         "/setup",
         (UserDisplay user, IAuthorizationManager authorizationManager, IUserManager userManager) =>
         {
-          if (authorizationManager.GetInitializationStatus().State == InitializationState.Initialized)
+          // Anonymous account creation is only allowed to bootstrap the first administrator.
+          if (authorizationManager.GetInitializationStatus().State != InitializationState.Admin)
             return Results.StatusCode((int)HttpStatusCode.PreconditionFailed);
 
           return Results.Ok(userManager.CreateUser(user));

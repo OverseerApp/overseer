@@ -20,6 +20,9 @@ public static class MachineMapper
       {
         var doc = new BsonDocument
         {
+          // Always present: LiteDB only writes a generated id back to the entity when it removes an
+          // empty _id from the document, so omitting it for new machines leaves Id at 0.
+          ["_id"] = machine.Id,
           ["Name"] = machine.Name,
           ["Disabled"] = machine.Disabled,
           ["WebcamUrl"] = machine.WebcamUrl,
@@ -29,11 +32,6 @@ public static class MachineMapper
           ["MachineType"] = machine.MachineType,
           ["Properties"] = new BsonDocument(machine.Properties.ToDictionary(kvp => kvp.Key, kvp => (BsonValue)kvp.Value.GetRawText())),
         };
-
-        if (machine.Id != 0)
-        {
-          doc["_id"] = machine.Id;
-        }
 
         return doc;
       },

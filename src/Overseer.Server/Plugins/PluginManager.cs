@@ -430,7 +430,7 @@ public class PluginManager(
       var entryPath = entry.FullName.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
       var fullPath = Path.GetFullPath(Path.Combine(root, entryPath));
 
-      if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+      if (!fullPath.StartsWith(root, PluginManifestReader.PathComparison))
         throw new UnauthorizedAccessException($"Plugin package entry escapes the install directory: {entry.FullName}");
 
       if (string.IsNullOrEmpty(entry.Name))

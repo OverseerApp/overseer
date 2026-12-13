@@ -250,7 +250,9 @@
     "setup_required": "Setup Required",
     "delete_user_unavailable": "This user can't be deleted because at least one user must exist",
     "unauthorized": "You are not authorized to perform this action",
-    "admin_required": "Administrator Access Required"
+    "admin_required": "Administrator Access Required",
+    "machine_not_found": "The machine could not be found",
+    "machine_provider_unavailable": "The plugin for this machine is not running, so the command could not be sent"
   },
   "pages": {
     "login": {
@@ -265,6 +267,7 @@
       "createMachine": "Add Machine(s)",
       "createMultipleMachines": "Save and Add Another",
       "createMachineMessage": "Please add at least one machine...",
+      "noMachineTypes": "None of the installed plugins add a machine type. Install a printer integration plugin to continue.",
       "selectTheme": "Select Theme",
       "selectThemeMessage": "Please select your preferred theme...",
       "complete": "Done",

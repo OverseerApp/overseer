@@ -100,11 +100,10 @@ export class AuthenticationService {
 
         if (initializationStatus?.state === 'Initialized') {
           navigateLogin();
-        }
-        if (initializationStatus?.state !== 'Admin') {
-          navigateAdminLogin();
-        } else {
+        } else if (initializationStatus?.state === 'Admin') {
           navigateSetup();
+        } else {
+          navigateAdminLogin();
         }
 
         this.activeUser.set(undefined);

@@ -1,3 +1,4 @@
+using Overseer.Server.Integration.Common;
 using Overseer.Server.Integration.Machines;
 
 namespace Overseer.Server.Machines;
@@ -12,10 +13,8 @@ public class ControlManager(IMachineManager machineManager, MachineProviderManag
 
   async Task Execute(int machineId, Func<IMachineProvider, ValueTask> action)
   {
-    var provider = await machineProviderManager.GetProviderAsync(machineManager.GetMachine(machineId));
-    if (provider != null)
-    {
-      await action(provider);
-    }
+    var machine = machineManager.GetMachine(machineId) ?? throw new OverseerException("machine_not_found");
+    var provider = await machineProviderManager.GetProviderAsync(machine) ?? throw new OverseerException("machine_provider_unavailable");
+    await action(provider);
   }
 }
