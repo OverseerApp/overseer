@@ -46,6 +46,7 @@ builder.Services.AddOutputCache(options =>
     {
       policy.AddPolicy<RefreshCachePolicy>();
       policy.Expire(TimeSpan.FromHours(1));
+      policy.Tag(PluginsApi.CacheTag);
     }
   );
 
