@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using Overseer.PluginHost;
 using Overseer.PluginHost.Protocol;
@@ -7,6 +8,15 @@ namespace Overseer.PluginHost.Tests;
 
 public class HostHttpClientFactoryTests
 {
+  [Fact]
+  public async Task MissingCertificateIsRejected()
+  {
+    await using var connection = new JsonRpcConnection(Stream.Null, Stream.Null);
+    using var factory = new HostHttpClientFactory(connection);
+
+    Assert.False(factory.ValidateCertificate(null, null, null, SslPolicyErrors.RemoteCertificateNotAvailable));
+  }
+
   [Fact]
   public async Task DisposingOneClientDoesNotBreakClientsCreatedLater()
   {

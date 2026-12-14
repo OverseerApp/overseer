@@ -39,6 +39,12 @@ public static class PluginSourceFactory
       return new GitHubPluginSource(httpClientFactory);
     }
 
+    if (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)
+    {
+      Log.Error($"Plugin source URL '{url}' must use HTTP or HTTPS; using {GitHub}.");
+      return new GitHubPluginSource(httpClientFactory);
+    }
+
     Log.Info($"Using development plugin source at {url}");
     return new HttpPluginSource(httpClientFactory, url);
   }

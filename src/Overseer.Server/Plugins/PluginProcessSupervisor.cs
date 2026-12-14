@@ -42,6 +42,7 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
   DateTime _connectedAt;
   int _consecutiveFailures;
   int _restartCount;
+  int _generation;
   Task? _watchdogTask;
   CancellationTokenSource? _watchdogCts;
   Task? _acceptTask;
@@ -78,6 +79,17 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
       if (_connection is not null)
         return _connection;
 
+      var generation = Interlocked.Increment(ref _generation);
+      var connectionLostReported = 0;
+      void ReportConnectionLost(string reason)
+      {
+        if (generation != Volatile.Read(ref _generation) || Interlocked.Exchange(ref connectionLostReported, 1) != 0)
+          return;
+
+        if (generation == Volatile.Read(ref _generation))
+          OnConnectionLost(reason);
+      }
+
       var pipeName = PluginPipes.CreateName(PluginId);
       _nonce = Guid.NewGuid().ToString("N");
 
@@ -110,14 +122,14 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
 
       // ReadHandshakeAsync already started the reader; starting it twice would put two readers on the
       // same stream and desynchronize the framing.
-      _connection.TransportFailed += reason => OnConnectionLost($"The plugin connection closed: {reason}");
+      _connection.TransportFailed += reason => ReportConnectionLost($"The plugin connection closed: {reason}");
       _lastHeartbeat = DateTime.UtcNow;
       _connectedAt = _lastHeartbeat;
 
       // The failure count is not reset here: a plugin that connects and then crashes again would
       // otherwise never back off or get parked. The watchdog resets it once the plugin stays up.
       _watchdogCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-      _watchdogTask = Task.Run(() => WatchdogAsync(_watchdogCts.Token));
+      _watchdogTask = Task.Run(() => WatchdogAsync(generation, ReportConnectionLost, _watchdogCts.Token));
 
       Log.Info($"Started plugin host for '{PluginId}' (pid {_process.Id}).");
       return _connection;
@@ -267,22 +279,25 @@ public sealed class PluginProcessSupervisor(string pluginId, string pluginDirect
     return ready;
   }
 
-  async Task WatchdogAsync(CancellationToken cancellationToken)
+  async Task WatchdogAsync(int generation, Action<string> reportConnectionLost, CancellationToken cancellationToken)
   {
     using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
     try
     {
       while (await timer.WaitForNextTickAsync(cancellationToken))
       {
+        if (generation != Volatile.Read(ref _generation))
+          return;
+
         if (_process is { HasExited: true })
         {
-          OnConnectionLost($"The plugin host process exited with code {_process.ExitCode}.");
+          reportConnectionLost($"The plugin host process exited with code {_process.ExitCode}.");
           return;
         }
 
         if (_connection is not null && DateTime.UtcNow - _lastHeartbeat > HeartbeatTimeout)
         {
-          OnConnectionLost("The plugin stopped responding to heartbeats.");
+          reportConnectionLost("The plugin stopped responding to heartbeats.");
           return;
         }
 

@@ -39,7 +39,7 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
         var masked = new MachinePropertyBag();
         foreach (var p in m.Properties)
         {
-          if (machineMetadata is null || (machineMetadata.TryGetValue(p.Key, out var metadata) && metadata.IsSensitive))
+          if (machineMetadata is null || !machineMetadata.TryGetValue(p.Key, out var metadata) || metadata.IsSensitive)
           {
             var value = RawText(p.Value);
             masked[p.Key] = JsonSerializer.SerializeToElement(new string('*', value.Length));

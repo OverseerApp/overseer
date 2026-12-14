@@ -1,14 +1,17 @@
 using System.IO.Compression;
+using System.Linq.Expressions;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 using Overseer.Server.Channels;
+using Overseer.Server.Data;
 using Overseer.Server.Integration;
 using Overseer.Server.Integration.Automation;
 using Overseer.Server.Integration.Machines;
 using Overseer.Server.Machines;
+using Overseer.Server.Models;
 using Overseer.Server.Plugins;
 using Overseer.Server.Plugins.Sources;
 
@@ -101,6 +104,32 @@ public sealed class PluginManagerTests : IDisposable
   }
 
   [Fact]
+  public async Task MachineListMasksPropertiesMissingFromPluginMetadata()
+  {
+    var pluginDirectory = Path.Combine(_root, "overseer.octoprint");
+    WriteInstalled("overseer.octoprint", "overseer.octoprint", "1.0.0");
+    await _runtimeManager.LoadDirectoryAsync(pluginDirectory);
+
+    var machine = new Machine { Id = 1, Name = "Printer", MachineType = "overseer.octoprint.printer" };
+    machine.SetProperty("Url", "http://printer.local");
+    machine.SetProperty("Password", "known-secret");
+    machine.SetProperty("PluginSecret", "unlisted-secret");
+
+    using var context = new FakeDataContext(machine);
+    var machineManager = new MachineManager(context, new MachineProviderManager(_runtimeManager), _restartMonitoring);
+
+    var result = Assert.Single(machineManager.GetMachines(maskSensitiveData: true));
+
+    Assert.Equal("http://printer.local", result.GetProperty<string>("Url"));
+    var password = result.GetProperty<string>("Password");
+    var pluginSecret = result.GetProperty<string>("PluginSecret");
+    Assert.NotNull(password);
+    Assert.NotNull(pluginSecret);
+    Assert.All(password, character => Assert.Equal('*', character));
+    Assert.All(pluginSecret, character => Assert.Equal('*', character));
+  }
+
+  [Fact]
   public async Task InstallPlacesThePluginUnderItsIdAndReplacesALegacyDirectory()
   {
     WriteInstalled("OctoPrint", "overseer.octoprint", "1.0.0");
@@ -179,6 +208,27 @@ public sealed class PluginManagerTests : IDisposable
     Assert.Equal(0, _source.RegistryCalls);
   }
 
+  [Fact]
+  public async Task ConcurrentMutationsAreSerializedAcrossManagerInstances()
+  {
+    _source.AddWithoutRelease("overseer.octoprint");
+    _source.RegistryDelay = TimeSpan.FromMilliseconds(100);
+
+    var paths = new PluginPathResolver(_root, Path.Combine(_root, ".data"));
+    var secondManager = new PluginManager(
+      _source,
+      _runtimeManager,
+      paths,
+      new MachineProviderManager(_runtimeManager),
+      _machines,
+      _restartMonitoring
+    );
+
+    await Task.WhenAll(_manager.InstallPlugin("overseer.octoprint"), secondManager.InstallPlugin("overseer.octoprint"));
+
+    Assert.Equal(1, _source.MaxConcurrentRegistryCalls);
+  }
+
   [Theory]
   [InlineData("Development", typeof(HttpPluginSource))]
   [InlineData("Production", typeof(GitHubPluginSource))]
@@ -191,6 +241,20 @@ public sealed class PluginManagerTests : IDisposable
     var source = PluginSourceFactory.Create(configuration, new FakeHostEnvironment(environment), new FakeHttpClientFactory());
 
     Assert.IsType(expected, source);
+  }
+
+  [Theory]
+  [InlineData("ftp://localhost:9100")]
+  [InlineData("file:///C:/plugins")]
+  public void UnsupportedDevSourceSchemesFallBackToGitHub(string url)
+  {
+    var configuration = new ConfigurationBuilder()
+      .AddInMemoryCollection(new Dictionary<string, string?> { ["Plugins:Source"] = "Dev", ["Plugins:SourceUrl"] = url })
+      .Build();
+
+    var source = PluginSourceFactory.Create(configuration, new FakeHostEnvironment("Development"), new FakeHttpClientFactory());
+
+    Assert.IsType<GitHubPluginSource>(source);
   }
 
   void WriteInstalled(string directoryName, string id, string version)
@@ -222,8 +286,14 @@ public sealed class PluginManagerTests : IDisposable
   {
     readonly List<PluginRegistryEntry> _entries = [];
     readonly Dictionary<string, (PluginRelease Release, byte[] Package)> _releases = new(StringComparer.OrdinalIgnoreCase);
+    int _activeRegistryCalls;
+    int _maxConcurrentRegistryCalls;
 
     public int RegistryCalls { get; private set; }
+
+    public TimeSpan RegistryDelay { get; set; }
+
+    public int MaxConcurrentRegistryCalls => Volatile.Read(ref _maxConcurrentRegistryCalls);
 
     public void Add(string id, string name, string version, byte[] package, string? sha256 = null)
     {
@@ -233,10 +303,30 @@ public sealed class PluginManagerTests : IDisposable
       _releases[id] = (new PluginRelease(id, $"v{version}", new Uri($"https://example.test/{id}.zip"), checksum), package);
     }
 
-    public Task<IReadOnlyList<PluginRegistryEntry>> GetRegistryAsync(CancellationToken cancellationToken = default)
+    public void AddWithoutRelease(string id) => _entries.Add(new PluginRegistryEntry(id, id, null, null, null, null, null));
+
+    public async Task<IReadOnlyList<PluginRegistryEntry>> GetRegistryAsync(CancellationToken cancellationToken = default)
     {
       RegistryCalls++;
-      return Task.FromResult<IReadOnlyList<PluginRegistryEntry>>(_entries);
+      var activeCalls = Interlocked.Increment(ref _activeRegistryCalls);
+      int maxCalls;
+      while (activeCalls > (maxCalls = Volatile.Read(ref _maxConcurrentRegistryCalls)))
+      {
+        if (Interlocked.CompareExchange(ref _maxConcurrentRegistryCalls, activeCalls, maxCalls) == maxCalls)
+          break;
+      }
+
+      try
+      {
+        if (RegistryDelay > TimeSpan.Zero)
+          await Task.Delay(RegistryDelay, cancellationToken);
+
+        return _entries;
+      }
+      finally
+      {
+        Interlocked.Decrement(ref _activeRegistryCalls);
+      }
     }
 
     public Task<PluginRelease?> GetLatestReleaseAsync(PluginRegistryEntry entry, CancellationToken cancellationToken = default) =>
@@ -269,7 +359,18 @@ public sealed class PluginManagerTests : IDisposable
       return Task.CompletedTask;
     }
 
-    public IReadOnlyList<MachineTypeDescriptor> GetMachineTypes() => [new MachineTypeDescriptor { Name = $"{manifest.Id}.printer" }];
+    public IReadOnlyList<MachineTypeDescriptor> GetMachineTypes() =>
+    [
+      new MachineTypeDescriptor
+      {
+        Name = $"{manifest.Id}.printer",
+        Properties =
+        [
+          new MachinePropertyDescriptor { PropertyName = "Url", IsSensitive = false },
+          new MachinePropertyDescriptor { PropertyName = "Password", IsSensitive = true },
+        ],
+      },
+    ];
 
     public Task<IMachineProvider> CreateProviderAsync(string machineType, Machine machine, CancellationToken cancellationToken = default) =>
       throw new NotSupportedException();
@@ -317,6 +418,48 @@ public sealed class PluginManagerTests : IDisposable
     public Task EnableMonitoring(int machineId) => throw new NotSupportedException();
 
     public Task DisableMonitoring(int machineId) => throw new NotSupportedException();
+  }
+
+  sealed class FakeDataContext(Machine machine) : IDataContext
+  {
+    public IRepository<T> Repository<T>()
+      where T : class =>
+      typeof(T) == typeof(Machine)
+        ? (IRepository<T>)(object)new FakeMachineRepository(machine)
+        : throw new NotSupportedException();
+
+    public IValueStore ValueStore() => throw new NotSupportedException();
+
+    public void Dispose() { }
+  }
+
+  sealed class FakeMachineRepository(Machine machine) : IRepository<Machine>
+  {
+    public IReadOnlyList<Machine> GetAll() => [machine];
+
+    public IReadOnlyList<Machine> Filter(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public Machine GetById(int id) => throw new NotSupportedException();
+
+    public Machine Get(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public void Create(Machine entity) => throw new NotSupportedException();
+
+    public void Update(Machine entity) => throw new NotSupportedException();
+
+    public void Update(IEnumerable<Machine> entities) => throw new NotSupportedException();
+
+    public void Delete(int id) => throw new NotSupportedException();
+
+    public void Delete(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public void DeleteAll() => throw new NotSupportedException();
+
+    public bool Exist(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public int Count() => throw new NotSupportedException();
+
+    public int Count(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
   }
 
   sealed class FakeHostEnvironment(string environmentName) : IHostEnvironment

@@ -25,6 +25,9 @@ public class PluginManager(
 {
   static readonly ILog Log = LogManager.GetLogger(typeof(PluginManager));
 
+  // PluginManager is transient, so lifecycle mutations need a process-wide gate.
+  static readonly SemaphoreSlim MutationGate = new(1, 1);
+
   // Only a guard against filling the disk; the checksum is what proves the package is genuine. Print
   // Guard alone ships ~265 MB (532 MB expanded) of native ML runtimes, so the limits leave ample room.
   public const long MaxPackageBytes = 1024L * 1024 * 1024;
@@ -91,6 +94,19 @@ public class PluginManager(
   }
 
   public async Task<bool> InstallPlugin(string pluginId)
+  {
+    await MutationGate.WaitAsync();
+    try
+    {
+      return await InstallPluginCore(pluginId);
+    }
+    finally
+    {
+      MutationGate.Release();
+    }
+  }
+
+  async Task<bool> InstallPluginCore(string pluginId)
   {
     if (!PluginIdentity.IsValidId(pluginId))
     {
@@ -186,6 +202,19 @@ public class PluginManager(
 
   public async Task<bool> UninstallPlugin(string pluginId)
   {
+    await MutationGate.WaitAsync();
+    try
+    {
+      return await UninstallPluginCore(pluginId);
+    }
+    finally
+    {
+      MutationGate.Release();
+    }
+  }
+
+  async Task<bool> UninstallPluginCore(string pluginId)
+  {
     // Directories are found by manifest id, never built from the id, so any installed id can be removed.
     if (string.IsNullOrWhiteSpace(pluginId))
       return false;
@@ -224,6 +253,19 @@ public class PluginManager(
   }
 
   public async Task<bool> RestartPlugin(string pluginId)
+  {
+    await MutationGate.WaitAsync();
+    try
+    {
+      return await RestartPluginCore(pluginId);
+    }
+    finally
+    {
+      MutationGate.Release();
+    }
+  }
+
+  async Task<bool> RestartPluginCore(string pluginId)
   {
     if (string.IsNullOrWhiteSpace(pluginId) || runtimeManager.Find(pluginId) is null)
       return false;

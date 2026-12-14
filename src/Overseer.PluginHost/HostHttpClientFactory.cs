@@ -40,13 +40,13 @@ sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
     }
   }
 
-  bool ValidateCertificate(object? sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
+  internal bool ValidateCertificate(object? sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
   {
     if (errors == SslPolicyErrors.None)
       return true;
 
     if (certificate is null)
-      return true;
+      return false;
 
     var thumbprint = certificate.GetCertHashString();
     lock (_gate)
