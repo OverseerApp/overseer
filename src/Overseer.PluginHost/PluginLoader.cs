@@ -9,6 +9,10 @@ namespace Overseer.PluginHost;
 ///
 /// The contract assembly must come from the default context so <c>is IOverseerPlugin</c> succeeds
 /// across the boundary; everything else the plugin brings along is resolved from its own directory.
+///
+/// The context is collectible but is deliberately rooted for the lifetime of the process (see
+/// <see cref="PluginLoader.RootedContexts"/>). One host process serves exactly one plugin and exits
+/// when the server asks it to, so there is nothing to reclaim by unloading it early.
 /// </summary>
 sealed class PluginAssemblyLoadContext(string entryAssemblyPath, Assembly sharedContractAssembly) : AssemblyLoadContext(string.Empty, isCollectible: true)
 {
@@ -47,6 +51,19 @@ sealed class PluginAssemblyLoadContext(string entryAssemblyPath, Assembly shared
 
 static class PluginLoader
 {
+  /// <summary>
+  /// Roots every plugin context for the lifetime of the process.
+  ///
+  /// A collectible <see cref="AssemblyLoadContext"/> is unloaded once nothing references it, and the
+  /// runtime does not keep it alive on behalf of the objects its assemblies produced. Left unrooted,
+  /// the context can be collected after <see cref="Create"/> returns while the plugin object it handed
+  /// back keeps running. The next assembly the plugin needs is then resolved through a dead context,
+  /// which fails with "AssemblyLoadContext is unloading or was already unloaded" the first time the
+  /// plugin touches a dependency it has not used yet - for Moonraker that is Newtonsoft.Json on the
+  /// first websocket frame, long after startup.
+  /// </summary>
+  static readonly List<AssemblyLoadContext> RootedContexts = [];
+
   public static IOverseerPlugin Create(string pluginDirectory, PluginManifest manifest)
   {
     var entryPath = Path.Combine(pluginDirectory, manifest.Entry);
@@ -54,6 +71,9 @@ static class PluginLoader
       throw new FileNotFoundException($"Entry assembly '{manifest.Entry}' was not found in the plugin directory.");
 
     var context = new PluginAssemblyLoadContext(entryPath, typeof(IOverseerPlugin).Assembly);
+    lock (RootedContexts)
+      RootedContexts.Add(context);
+
     var assembly = context.LoadFromAssemblyPath(entryPath);
 
     var entryType = assembly.GetType(manifest.EntryType, throwOnError: false)
