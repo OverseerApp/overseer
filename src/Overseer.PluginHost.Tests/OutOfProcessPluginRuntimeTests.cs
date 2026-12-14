@@ -1,5 +1,13 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Overseer.Server.Integration;
+using Overseer.Server.Integration.Common;
 using Overseer.Server.Integration.Machines;
+using Overseer.Server.Models;
 using Overseer.Server.Plugins;
 
 namespace Overseer.PluginHost.Tests;
@@ -82,6 +90,26 @@ public class OutOfProcessPluginRuntimeTests
     var machine = await configProvider!.ConfigureAsync(new Machine { Id = 1, MachineType = "TestPrinter" });
 
     Assert.True(machine.GetProperty<bool>("configured"));
+  }
+
+  [Fact]
+  public async Task RejectedSelfSignedCertificateIsReturnedAsCertificateException()
+  {
+    using var server = new SelfSignedHttpsServer();
+    var runtime = await CreateRuntime(new RejectCertificates());
+    await using var _ = runtime;
+
+    var configProvider = await runtime.CreateConfigurationProviderAsync("TestPrinter");
+    Assert.NotNull(configProvider);
+
+    var machine = new Machine { Id = 1, Name = "request-url", MachineType = "TestPrinter" };
+    machine.SetProperty("Url", server.Url);
+
+    var exception = await Assert.ThrowsAsync<OverseerException>(() => configProvider!.ConfigureAsync(machine));
+
+    Assert.Equal("certificate_exception", exception.Message);
+    var details = Assert.IsType<CertificateDetails>(exception.Properties);
+    Assert.Equal(server.Thumbprint.ToLowerInvariant(), details.Thumbprint);
   }
 
   [Fact]
@@ -232,14 +260,14 @@ public class OutOfProcessPluginRuntimeTests
     await analyzer.DisposeAsync();
   }
 
-  static async Task<OutOfProcessPluginRuntime> CreateRuntime()
+  static async Task<OutOfProcessPluginRuntime> CreateRuntime(ICertificateExceptionNotifier? certificateNotifier = null)
   {
     Assert.True(Directory.Exists(TestPluginDirectory), $"The test plugin was not staged in {TestPluginDirectory}. Build the test project first.");
 
     var runtime = new OutOfProcessPluginRuntime(
       TestPluginDirectory,
       new FilePluginSettingsStore(Path.Combine(Path.GetTempPath(), $"overseer-test-{Guid.NewGuid():N}")),
-      new AlwaysTrustCertificates()
+      certificateNotifier ?? new AlwaysTrustCertificates()
     );
 
     await runtime.LoadAsync();
@@ -256,6 +284,82 @@ public class OutOfProcessPluginRuntimeTests
   sealed class AlwaysTrustCertificates : ICertificateExceptionNotifier
   {
     public bool IsExcluded(string thumbprint) => true;
+  }
+
+  sealed class RejectCertificates : ICertificateExceptionNotifier
+  {
+    public bool IsExcluded(string thumbprint) => false;
+  }
+
+  sealed class SelfSignedHttpsServer : IDisposable
+  {
+    readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+    readonly CancellationTokenSource _stopping = new();
+    readonly X509Certificate2 _certificate;
+    readonly Task _serveTask;
+
+    public SelfSignedHttpsServer()
+    {
+      using var key = RSA.Create(2048);
+      var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+      var subjectAlternativeNames = new SubjectAlternativeNameBuilder();
+      subjectAlternativeNames.AddDnsName("localhost");
+      request.CertificateExtensions.Add(subjectAlternativeNames.Build());
+      using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+      _certificate = X509CertificateLoader.LoadPkcs12(
+        certificate.Export(X509ContentType.Pfx),
+        (string?)null,
+        X509KeyStorageFlags.UserKeySet
+      );
+
+      _listener.Start();
+      Url = $"https://localhost:{((IPEndPoint)_listener.LocalEndpoint).Port}/";
+      _serveTask = ServeAsync();
+    }
+
+    public string Url { get; }
+    public string Thumbprint => _certificate.Thumbprint;
+
+    async Task ServeAsync()
+    {
+      try
+      {
+        using var client = await _listener.AcceptTcpClientAsync(_stopping.Token);
+        using var stream = new SslStream(client.GetStream());
+        await stream.AuthenticateAsServerAsync(
+          new SslServerAuthenticationOptions { ServerCertificate = _certificate },
+          _stopping.Token
+        );
+        using (var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true))
+        {
+          while (await reader.ReadLineAsync(_stopping.Token) is { Length: > 0 }) { }
+        }
+
+        await stream.WriteAsync(
+          Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"),
+          _stopping.Token
+        );
+      }
+      catch (Exception exception) when (exception is IOException or System.Security.Authentication.AuthenticationException)
+      {
+        // The client aborts the TLS handshake after rejecting the self-signed certificate.
+      }
+      catch (SocketException) when (_stopping.IsCancellationRequested)
+      {
+      }
+      catch (OperationCanceledException) when (_stopping.IsCancellationRequested)
+      {
+      }
+    }
+
+    public void Dispose()
+    {
+      _stopping.Cancel();
+      _listener.Stop();
+      _serveTask.GetAwaiter().GetResult();
+      _certificate.Dispose();
+      _stopping.Dispose();
+    }
   }
 
   /// <summary>

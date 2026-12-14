@@ -64,7 +64,7 @@ public sealed class TestPlugin : IOverseerPlugin
     machineType == MachineTypeName ? new TestProvider(_context!) : null;
 
   public IMachineConfigurationProvider? CreateConfigurationProvider(string machineType) =>
-    machineType == MachineTypeName ? new TestConfigurationProvider() : null;
+    machineType == MachineTypeName ? new TestConfigurationProvider(_context!) : null;
 
   public IFailureDetectionAnalyzer? CreateFailureDetectionAnalyzer() => new TestAnalyzer();
 
@@ -127,14 +127,21 @@ public sealed class TestPlugin : IOverseerPlugin
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
   }
 
-  sealed class TestConfigurationProvider : IMachineConfigurationProvider
+  sealed class TestConfigurationProvider(IPluginContext context) : IMachineConfigurationProvider
   {
     public string MachineType => MachineTypeName;
 
-    public Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default)
+    public async Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default)
     {
+      if (machine.Name == "request-url")
+      {
+        using var client = context.CreateHttpClient();
+        using var response = await client.GetAsync(machine.GetProperty<string>("Url"), cancellationToken);
+        response.EnsureSuccessStatusCode();
+      }
+
       machine.SetProperty("configured", true);
-      return Task.FromResult(machine);
+      return machine;
     }
   }
 
