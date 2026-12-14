@@ -180,6 +180,7 @@ public class OutOfProcessPluginRuntimeTests
       var health = runtime.GetHealth();
       return health.State == PluginState.Running && health.RestartCount > 0;
     });
+    Assert.Equal(1, runtime.GetHealth().RestartCount);
 
     // And the restarted plugin still works.
     var healthy = await runtime.CreateProviderAsync("TestPrinter", new Machine { Id = 11, Name = "Fine", MachineType = "TestPrinter" });
