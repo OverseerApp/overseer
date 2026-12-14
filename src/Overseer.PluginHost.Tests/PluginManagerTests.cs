@@ -129,6 +129,40 @@ public sealed class PluginManagerTests : IDisposable
     Assert.All(pluginSecret, character => Assert.Equal('*', character));
   }
 
+  [Theory]
+  [InlineData("***************", "unlisted-secret")]
+  [InlineData("replacement-secret", "replacement-secret")]
+  public async Task UpdatingMachinePreservesMaskedUnknownPropertiesBeforeConfiguring(string submittedSecret, string expectedSecret)
+  {
+    var pluginDirectory = Path.Combine(_root, "overseer.octoprint");
+    WriteInstalled("overseer.octoprint", "overseer.octoprint", "1.0.0");
+    var runtime = Assert.IsType<FakeRuntime>(await _runtimeManager.LoadDirectoryAsync(pluginDirectory));
+
+    var stored = new Machine { Id = 1, Name = "Printer", MachineType = "overseer.octoprint.printer" };
+    stored.SetProperty("PluginSecret", "unlisted-secret");
+    stored.SetProperty("Password", "known-secret");
+    stored.SetProperty("Url", "old-url");
+    using var context = new FakeDataContext(stored);
+    var manager = new MachineManager(context, new MachineProviderManager(_runtimeManager), _restartMonitoring);
+
+    var update = new Machine { Id = 1, Name = "Updated", MachineType = stored.MachineType };
+    update.SetProperty("PluginSecret", submittedSecret);
+    update.SetProperty("Password", "************");
+    update.SetProperty("Url", "***");
+    update.SetProperty("NewProperty", "***");
+
+    await manager.UpdateMachine(update);
+
+    Assert.NotNull(runtime.ConfiguredMachine);
+    Assert.Equal(expectedSecret, runtime.ConfiguredMachine.GetProperty<string>("PluginSecret"));
+    Assert.Equal("known-secret", runtime.ConfiguredMachine.GetProperty<string>("Password"));
+    Assert.Equal("***", runtime.ConfiguredMachine.GetProperty<string>("Url"));
+    Assert.Equal("***", runtime.ConfiguredMachine.GetProperty<string>("NewProperty"));
+    Assert.NotNull(context.RepositoryInstance.UpdatedMachine);
+    Assert.Equal(expectedSecret, context.RepositoryInstance.UpdatedMachine.GetProperty<string>("PluginSecret"));
+    Assert.Equal("known-secret", context.RepositoryInstance.UpdatedMachine.GetProperty<string>("Password"));
+  }
+
   [Fact]
   public async Task InstallPlacesThePluginUnderItsIdAndReplacesALegacyDirectory()
   {
@@ -346,6 +380,7 @@ public sealed class PluginManagerTests : IDisposable
     public PluginManifest Manifest => manifest;
     public PluginState State { get; private set; } = PluginState.NotLoaded;
     public string? StatusMessage => null;
+    public Machine? ConfiguredMachine { get; private set; }
 
     public Task LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -376,12 +411,23 @@ public sealed class PluginManagerTests : IDisposable
       throw new NotSupportedException();
 
     public Task<IMachineConfigurationProvider?> CreateConfigurationProviderAsync(string machineType, CancellationToken cancellationToken = default) =>
-      Task.FromResult<IMachineConfigurationProvider?>(null);
+      Task.FromResult<IMachineConfigurationProvider?>(new FakeConfigurationProvider(machineType, machine => ConfiguredMachine = machine));
 
     public Task<IFailureDetectionAnalyzer?> CreateFailureDetectionAnalyzerAsync(CancellationToken cancellationToken = default) =>
       Task.FromResult<IFailureDetectionAnalyzer?>(null);
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+  }
+
+  sealed class FakeConfigurationProvider(string machineType, Action<Machine> onConfigure) : IMachineConfigurationProvider
+  {
+    public string MachineType => machineType;
+
+    public Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default)
+    {
+      onConfigure(machine);
+      return Task.FromResult(machine);
+    }
   }
 
   sealed class FakeHttpClientFactory : IHttpClientFactory
@@ -422,10 +468,12 @@ public sealed class PluginManagerTests : IDisposable
 
   sealed class FakeDataContext(Machine machine) : IDataContext
   {
+    public FakeMachineRepository RepositoryInstance { get; } = new(machine);
+
     public IRepository<T> Repository<T>()
       where T : class =>
       typeof(T) == typeof(Machine)
-        ? (IRepository<T>)(object)new FakeMachineRepository(machine)
+        ? (IRepository<T>)(object)RepositoryInstance
         : throw new NotSupportedException();
 
     public IValueStore ValueStore() => throw new NotSupportedException();
@@ -435,17 +483,19 @@ public sealed class PluginManagerTests : IDisposable
 
   sealed class FakeMachineRepository(Machine machine) : IRepository<Machine>
   {
+    public Machine? UpdatedMachine { get; private set; }
+
     public IReadOnlyList<Machine> GetAll() => [machine];
 
     public IReadOnlyList<Machine> Filter(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
 
-    public Machine GetById(int id) => throw new NotSupportedException();
+    public Machine GetById(int id) => id == machine.Id ? machine : throw new KeyNotFoundException();
 
     public Machine Get(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
 
     public void Create(Machine entity) => throw new NotSupportedException();
 
-    public void Update(Machine entity) => throw new NotSupportedException();
+    public void Update(Machine entity) => UpdatedMachine = entity;
 
     public void Update(IEnumerable<Machine> entities) => throw new NotSupportedException();
 

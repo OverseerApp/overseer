@@ -81,13 +81,12 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
 
     var machineMetadata = typeMetadata.ToDictionary(md => md.PropertyName, md => md);
 
-    // if any of the sensitive properties contains *s then we should keep the existing value instead of updating it with the masked value
+    // Keep existing values when sensitive or unknown properties contain masking placeholders.
     var preserved = new MachinePropertyBag();
     foreach (var p in machine.Properties)
     {
       if (
-        machineMetadata.TryGetValue(p.Key, out var metadata)
-        && metadata.IsSensitive
+        (!machineMetadata.TryGetValue(p.Key, out var metadata) || metadata.IsSensitive)
         && p.Value.ValueKind == JsonValueKind.String
         && p.Value.GetString()?.All(c => c == '*') == true
         && existingMachine.Properties.TryGetValue(p.Key, out var existingValue)
