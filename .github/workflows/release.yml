@@ -30,29 +30,6 @@ jobs:
             echo "is_prerelease=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Create GitHub Release
-        id: create_release
-        uses: actions/create-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ github.event.inputs.release_version }}
-          release_name: Release ${{ github.event.inputs.release_version }}
-          draft: false
-          prerelease: ${{ steps.check_prerelease.outputs.is_prerelease }}
-          body: |
-            ## Installation
-
-            Overseer runs as a single container. The server serves the client and the API on port
-            9000, and spawns one child process per installed plugin inside the same container.
-
-            ```bash
-            docker pull ghcr.io/overseerapp/overseer:${{ github.event.inputs.release_version }}
-            docker run -d -p 9000:9000 -v overseer-data:/data ghcr.io/overseerapp/overseer:${{ github.event.inputs.release_version }}
-            ```
-
-            With compose, `docker compose pull && docker compose up -d` is enough.
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -83,3 +60,26 @@ jobs:
             VERSION=${{ github.event.inputs.release_version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Create GitHub Release
+        id: create_release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.event.inputs.release_version }}
+          release_name: Release ${{ github.event.inputs.release_version }}
+          draft: false
+          prerelease: ${{ steps.check_prerelease.outputs.is_prerelease }}
+          body: |
+            ## Installation
+
+            Overseer runs as a single container. The server serves the client and the API on port
+            9000, and spawns one child process per installed plugin inside the same container.
+
+            ```bash
+            docker pull ghcr.io/overseerapp/overseer:${{ github.event.inputs.release_version }}
+            docker run -d -p 9000:9000 -v overseer-data:/data ghcr.io/overseerapp/overseer:${{ github.event.inputs.release_version }}
+            ```
+
+            With compose, `docker compose pull && docker compose up -d` is enough.

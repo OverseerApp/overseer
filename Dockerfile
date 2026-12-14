@@ -9,7 +9,7 @@
 ARG VERSION=2.0.0-dev
 
 # Build stage for Angular client
-FROM node:20-alpine AS client-build
+FROM node:24-alpine AS client-build
 ARG VERSION=2.0.0-dev
 WORKDIR /src/client
 COPY src/Overseer.Client/package*.json ./
@@ -51,9 +51,9 @@ ENV HOME=/data \
 
 WORKDIR /app
 COPY --from=server-build /app/publish ./
-COPY --from=client-build /src/client/dist/overseer.client ./browser
+COPY --from=client-build /src/client/dist/overseer.client/browser ./browser
 
-RUN mkdir -p /data /data/Plugins
+RUN test -f /app/browser/index.html && mkdir -p /data /data/Plugins
 
 VOLUME ["/data"]
 EXPOSE 9000
