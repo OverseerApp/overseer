@@ -340,7 +340,7 @@ public class OutOfProcessPluginRuntimeTests
           _stopping.Token
         );
       }
-      catch (IOException)
+      catch (Exception exception) when (exception is IOException or System.Security.Authentication.AuthenticationException)
       {
         // The client aborts the TLS handshake after rejecting the self-signed certificate.
       }
