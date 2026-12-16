@@ -6,6 +6,6 @@
     <Description>Framing and JSON-RPC plumbing shared by the Overseer server and the plugin host process.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Overseer.Server.Integration" Version="2.0.0" />
+    <PackageReference Include="Overseer.Server.Integration" Version="2.0.1" />
   </ItemGroup>
 </Project>
