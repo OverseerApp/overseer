@@ -5,6 +5,11 @@ import { Observable, of, throwError } from 'rxjs';
 import { LoggingService } from './logging.service';
 import { ToastsService } from './toast.service';
 
+// Shown when the translation for an error cannot be resolved, including when the translation bundle
+// itself failed to load. Must be a literal: routing a missing translation back through handle() would
+// recurse, because the unresolved key can never translate.
+const UnknownErrorFallback = 'An Unknown Error Occurred';
+
 // Handled exception handler, displays a toast/snackbar
 @Injectable({ providedIn: 'root' })
 export class ErrorHandlerService {
@@ -45,8 +50,14 @@ export class ErrorHandlerService {
         type: 'error',
       });
     } else {
+      // Terminal: report and stop rather than re-entering handle(). Re-entering recursed forever when
+      // the translation bundle was unavailable, since the unresolved key fails this same guard on every
+      // pass, and each pass logged another entry before overflowing the stack.
       this.loggingService.error(error);
-      this.handle('unknown_exception');
+      this.toastsService.show({
+        message: UnknownErrorFallback,
+        type: 'error',
+      });
     }
 
     return throwError(() => error);
