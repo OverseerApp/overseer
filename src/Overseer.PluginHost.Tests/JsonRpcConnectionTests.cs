@@ -93,6 +93,52 @@ public class JsonRpcConnectionTests
   }
 
   [Fact]
+  public async Task OverseerExceptionsStillReturnWhenPropertiesCannotBeSerialized()
+  {
+    // Properties are serialized inside the handler's catch block. Throwing there used to escape before
+    // any response was written, and because handlers run as unobserved tasks the caller waited forever on
+    // a connection that was still open. An unset JsonElement and a cyclic graph both fail to serialize.
+    var (lr, lw, rr, rw) = DuplexPair.Create();
+    await using var client = new JsonRpcConnection(lr, lw);
+    await using var server = new JsonRpcConnection(rr, rw);
+
+    server.RegisterHandler("unserializable", _ => throw new OverseerException("invalid_config", default(JsonElement)));
+    server.RegisterHandler("cyclic", _ => throw new OverseerException("invalid_config", new CyclicNode { Name = "a" }.WithSelf()));
+
+    client.Start();
+    server.Start();
+
+    var first = await Assert.ThrowsAsync<OverseerException>(
+      () => client.InvokeAsync("unserializable", null).WaitAsync(TimeSpan.FromSeconds(5)));
+    Assert.Equal("invalid_config", first.Message);
+    Assert.Null(first.Properties);
+
+    var second = await Assert.ThrowsAsync<OverseerException>(
+      () => client.InvokeAsync("cyclic", null).WaitAsync(TimeSpan.FromSeconds(5)));
+    Assert.Equal("invalid_config", second.Message);
+
+    // The connection must survive a failed metadata serialization.
+    server.RegisterHandler("add", message =>
+    {
+      var request = message.Params!.Value.Deserialize<AddRequest>(RpcJson.Options)!;
+      return Task.FromResult<object?>(request.A + request.B);
+    });
+    Assert.Equal(7, (await client.InvokeAsync("add", new AddRequest(3, 4))).GetInt32());
+  }
+
+  sealed class CyclicNode
+  {
+    public string? Name { get; set; }
+    public CyclicNode? Self { get; set; }
+
+    public CyclicNode WithSelf()
+    {
+      Self = this;
+      return this;
+    }
+  }
+
+  [Fact]
   public async Task UnknownMethodsAreRejectedWithoutKillingTheConnection()
   {
     var (lr, lw, rr, rw) = DuplexPair.Create();
