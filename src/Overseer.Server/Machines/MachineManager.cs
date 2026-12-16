@@ -93,6 +93,29 @@ public class MachineManager(IDataContext context, MachineProviderManager machine
     return MaskMachine(machine, _machineProviderManager.GetMachineMetadata());
   }
 
+  public async Task<int> DeleteMachines(IReadOnlyCollection<int> machineIds)
+  {
+    // Removing machines one at a time would queue a full monitoring stop/start cycle per machine, and
+    // the restart service processes every queued signal without coalescing. Deleting a plugin's machines
+    // is the common case, so the whole set is removed first and a single restart is dispatched.
+    var removed = 0;
+    foreach (var machineId in machineIds)
+    {
+      var machine = GetMachine(machineId);
+      if (machine == null)
+        continue;
+
+      _machines.Delete(machineId);
+      _machineProviderManager.RemoveProvider(machineId);
+      removed++;
+    }
+
+    if (removed > 0)
+      await restartMonitoringChannel.Dispatch();
+
+    return removed;
+  }
+
   static Machine MaskMachine(Machine m, IDictionary<string, IEnumerable<MachineMetadata>> allMetadata)
   {
     if (string.IsNullOrWhiteSpace(m.MachineType))

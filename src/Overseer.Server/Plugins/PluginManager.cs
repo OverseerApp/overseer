@@ -234,11 +234,13 @@ public class PluginManager(
       foreach (var directory in directories)
         TryDelete(directory);
 
-      // A machine whose plugin is gone can no longer be monitored, configured or even displayed.
-      foreach (var machine in affectedMachines)
+      // A machine whose plugin is gone can no longer be monitored, configured or even displayed. Deleted
+      // as one batch so the removal queues a single monitoring restart rather than one per machine.
+      if (affectedMachines.Count > 0)
       {
-        await machineManager.DeleteMachine(machine.Id);
-        Log.Info($"Removed machine {machine.Name} ({machine.MachineType}) with plugin {pluginId}");
+        await machineManager.DeleteMachines([.. affectedMachines.Select(m => m.Id)]);
+        foreach (var machine in affectedMachines)
+          Log.Info($"Removed machine {machine.Name} ({machine.MachineType}) with plugin {pluginId}");
       }
 
       await RefreshMonitoringAsync(pluginId, machineTypes);

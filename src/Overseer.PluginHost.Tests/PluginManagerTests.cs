@@ -195,6 +195,49 @@ public sealed class PluginManagerTests : IDisposable
   }
 
   [Fact]
+  public async Task DeletingSeveralMachinesDispatchesASingleMonitoringRestart()
+  {
+    // Deleting a plugin's machines used to queue one restart per machine, and the restart service
+    // processes every signal without coalescing, so N machines meant N full stop/start cycles.
+    var machines = Enumerable.Range(1, 4).Select(i => new Machine { Id = i, Name = $"Printer {i}", MachineType = "overseer.octoprint.printer" });
+    using var context = new MultiMachineDataContext(machines);
+    var manager = new MachineManager(context, new MachineProviderManager(_runtimeManager), _restartMonitoring);
+
+    var subscriber = Guid.NewGuid();
+    var firstRestart = _restartMonitoring.ReadAsync(subscriber);
+
+    var removed = await manager.DeleteMachines([1, 2, 3, 4]);
+
+    Assert.Equal(4, removed);
+    Assert.Equal(4, context.RepositoryInstance.DeleteCount);
+    Assert.True(await firstRestart.WaitAsync(TimeSpan.FromSeconds(5)));
+
+    // No second signal: the batch must not queue another restart behind the first.
+    Assert.False(await SignalArrivesAsync(subscriber));
+  }
+
+  [Fact]
+  public async Task DeletingNoMachinesDoesNotDispatchARestart()
+  {
+    using var context = new MultiMachineDataContext([new Machine { Id = 1, Name = "Printer", MachineType = "overseer.octoprint.printer" }]);
+    var manager = new MachineManager(context, new MachineProviderManager(_runtimeManager), _restartMonitoring);
+
+    var subscriber = Guid.NewGuid();
+
+    Assert.Equal(0, await manager.DeleteMachines([99]));
+    Assert.False(await SignalArrivesAsync(subscriber));
+  }
+
+  /// <summary>
+  /// True when a restart signal reaches the subscriber within a short grace period.
+  /// </summary>
+  async Task<bool> SignalArrivesAsync(Guid subscriber)
+  {
+    var read = _restartMonitoring.ReadAsync(subscriber);
+    return await Task.WhenAny(read, Task.Delay(TimeSpan.FromMilliseconds(250))) == read;
+  }
+
+  [Fact]
   public async Task MachineMetadataPreservesPropertyOptions()
   {
     var pluginDirectory = Path.Combine(_root, "overseer.octoprint");
@@ -532,6 +575,22 @@ public sealed class PluginManagerTests : IDisposable
       return Task.FromResult(machine);
     }
 
+    public Task<int> DeleteMachines(IReadOnlyCollection<int> machineIds)
+    {
+      var removed = 0;
+      foreach (var id in machineIds)
+      {
+        var machine = _machines.SingleOrDefault(m => m.Id == id);
+        if (machine is not null)
+        {
+          _machines.Remove(machine);
+          removed++;
+        }
+      }
+
+      return Task.FromResult(removed);
+    }
+
     public IDictionary<string, IEnumerable<Overseer.Server.Models.MachineMetadata>> GetMachineMetadata() => throw new NotSupportedException();
 
     public Task<Machine> CreateMachine(Machine machine) => throw new NotSupportedException();
@@ -594,6 +653,66 @@ public sealed class PluginManagerTests : IDisposable
     public int Count() => throw new NotSupportedException();
 
     public int Count(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+  }
+
+  /// <summary>
+  /// Repository holding several machines so a batch delete can be observed, including how many times a
+  /// delete was issued.
+  /// </summary>
+  sealed class MultiMachineRepository(IEnumerable<Machine> machines) : IRepository<Machine>
+  {
+    readonly List<Machine> _machines = [.. machines];
+
+    public int DeleteCount { get; private set; }
+
+    public IReadOnlyList<Machine> GetAll() => [.. _machines];
+
+    public IReadOnlyList<Machine> Filter(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public Machine GetById(int id) => _machines.SingleOrDefault(m => m.Id == id)!;
+
+    public Machine Get(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public void Create(Machine entity) => throw new NotSupportedException();
+
+    public void Update(Machine entity) => throw new NotSupportedException();
+
+    public void Update(IEnumerable<Machine> entities) => throw new NotSupportedException();
+
+    public void Delete(int id)
+    {
+      var machine = _machines.SingleOrDefault(m => m.Id == id);
+      if (machine is null)
+        return;
+
+      _machines.Remove(machine);
+      DeleteCount++;
+    }
+
+    public void Delete(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public void DeleteAll() => throw new NotSupportedException();
+
+    public bool Exist(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public int Count() => _machines.Count;
+
+    public int Count(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+  }
+
+  sealed class MultiMachineDataContext(IEnumerable<Machine> machines) : IDataContext
+  {
+    public MultiMachineRepository RepositoryInstance { get; } = new(machines);
+
+    public IRepository<T> Repository<T>()
+      where T : class =>
+      typeof(T) == typeof(Machine)
+        ? (IRepository<T>)(object)RepositoryInstance
+        : throw new NotSupportedException();
+
+    public IValueStore ValueStore() => throw new NotSupportedException();
+
+    public void Dispose() { }
   }
 
   sealed class FakeHostEnvironment(string environmentName) : IHostEnvironment
