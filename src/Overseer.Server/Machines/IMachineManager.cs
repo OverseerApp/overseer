@@ -7,7 +7,7 @@ namespace Overseer.Server.Machines
   {
     IDictionary<string, IEnumerable<MachineMetadata>> GetMachineMetadata();
     Task<Machine> CreateMachine(Machine machine);
-    Machine? DeleteMachine(int machineId);
+    Task<Machine?> DeleteMachine(int machineId);
     Machine GetMachine(int id);
     IReadOnlyList<Machine> GetMachines(bool maskSensitiveData = false);
     Task<Machine> UpdateMachine(Machine machine);

@@ -237,7 +237,7 @@ public class PluginManager(
       // A machine whose plugin is gone can no longer be monitored, configured or even displayed.
       foreach (var machine in affectedMachines)
       {
-        machineManager.DeleteMachine(machine.Id);
+        await machineManager.DeleteMachine(machine.Id);
         Log.Info($"Removed machine {machine.Name} ({machine.MachineType}) with plugin {pluginId}");
       }
 

@@ -13,11 +13,12 @@ export class ErrorHandlerService {
   private i18NextService = inject(I18NextService);
   private loggingService = inject(LoggingService);
 
-  handle(error: string | Error): Observable<never> {
+  handle(error: string | Error, allowRawMessage = false): Observable<never> {
     const errorMessage = error instanceof Error ? error.message : error;
+    const key = `errors.${errorMessage}`;
 
-    const translation = this.i18NextService.t(`errors.${errorMessage}`);
-    if (translation && translation !== errorMessage) {
+    const translation = this.i18NextService.t(key);
+    if (translation && translation !== errorMessage && translation !== key) {
       if (error !== 'unknown_exception') {
         this.loggingService.error(translation);
       }
@@ -35,6 +36,12 @@ export class ErrorHandlerService {
 
       this.toastsService.show({
         message: translation,
+        type: 'error',
+      });
+    } else if (allowRawMessage && errorMessage) {
+      this.loggingService.error(errorMessage);
+      this.toastsService.show({
+        message: errorMessage,
         type: 'error',
       });
     } else {

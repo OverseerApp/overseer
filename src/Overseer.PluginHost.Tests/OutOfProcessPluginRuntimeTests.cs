@@ -93,6 +93,23 @@ public class OutOfProcessPluginRuntimeTests
   }
 
   [Fact]
+  public async Task ConfigurationProviderOverseerExceptionCrossesThePipeIntact()
+  {
+    var runtime = await CreateRuntime();
+    await using var _ = runtime;
+
+    var configProvider = await runtime.CreateConfigurationProviderAsync("TestPrinter");
+    Assert.NotNull(configProvider);
+
+    var exception = await Assert.ThrowsAsync<OverseerException>(
+      () => configProvider!.ConfigureAsync(new Machine { Id = 1, Name = "invalid-config", MachineType = "TestPrinter" })
+    );
+
+    Assert.Equal("invalid_request", exception.Message);
+    Assert.NotNull(exception.Properties);
+  }
+
+  [Fact]
   public async Task RejectedSelfSignedCertificateIsReturnedAsCertificateException()
   {
     using var server = new SelfSignedHttpsServer();

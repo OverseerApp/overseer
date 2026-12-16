@@ -42,16 +42,23 @@ public class JobFailureService(
         };
 
         var settings = configurationManager.GetApplicationSettings();
-        switch (settings.AiMonitoringFailureAction)
+        try
         {
-          case AIMonitoringFailureAction.PauseJob:
-            await controlManager.Pause(job.MachineId);
-            notification.JobPaused = true;
-            break;
-          case AIMonitoringFailureAction.CancelJob:
-            await controlManager.Cancel(job.MachineId);
-            notification.JobCancelled = true;
-            break;
+          switch (settings.AiMonitoringFailureAction)
+          {
+            case AIMonitoringFailureAction.PauseJob:
+              await controlManager.Pause(job.MachineId);
+              notification.JobPaused = true;
+              break;
+            case AIMonitoringFailureAction.CancelJob:
+              await controlManager.Cancel(job.MachineId);
+              notification.JobCancelled = true;
+              break;
+          }
+        }
+        catch (Exception ex)
+        {
+          Log.Error($"Failed to execute {settings.AiMonitoringFailureAction} for machine {job.MachineId} after AI detected a failure", ex);
         }
 
         await notificationChannel.WriteAsync(notification, stoppingToken);

@@ -6,8 +6,7 @@ namespace Overseer.Server.Settings
 {
   public class ConfigurationManager(
     IDataContext context,
-    IRestartMonitoringChannel restartMonitoringChannel,
-    ICertificateExceptionChannel certificateExceptionChannel
+    IRestartMonitoringChannel restartMonitoringChannel
   ) : IConfigurationManager
   {
     readonly IValueStore _valueStore = context.ValueStore();
@@ -26,12 +25,10 @@ namespace Overseer.Server.Settings
       return GetApplicationSettings();
     }
 
-    public async Task<CertificateDetails> AddCertificateExclusion(CertificateDetails certificate)
+    public Task<CertificateDetails> AddCertificateExclusion(CertificateDetails certificate)
     {
       _certificateExclusions.Create(certificate);
-      await certificateExceptionChannel.WriteAsync(certificate);
-
-      return certificate;
+      return Task.FromResult(certificate);
     }
 
     public IEnumerable<CertificateDetails> GetExcludedCertificates()

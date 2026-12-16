@@ -1,7 +1,5 @@
 using System.Reflection;
-using System.Text.Json;
 using log4net;
-using Overseer.Server.Plugins.Models;
 
 namespace Overseer.Server.Plugins;
 
@@ -26,40 +24,5 @@ public static class PluginUtilities
     }
 
     return Path.Combine(basePath, "Plugins");
-  }
-
-  public static string[] GetPluginDirectories()
-  {
-    var pluginsPath = GetPluginsPath();
-    if (!Directory.Exists(pluginsPath))
-    {
-      Log.Warn("Plugins directory does not exist.");
-      return [];
-    }
-
-    return Directory.GetDirectories(pluginsPath);
-  }
-
-  public static PluginRegistryItem? ReadPluginMetadata(string pluginDirectory)
-  {
-    var metadataPath = Path.Combine(pluginDirectory, "plugin.json");
-    if (File.Exists(metadataPath))
-    {
-      try
-      {
-        var metadataJson = File.ReadAllText(metadataPath);
-        var item = JsonSerializer.Deserialize<PluginRegistryItem>(metadataJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        if (item != null)
-        {
-          return item;
-        }
-      }
-      catch (Exception ex)
-      {
-        Log.Error($"Failed to read plugin metadata from {metadataPath}: {ex.Message}", ex);
-      }
-    }
-
-    return null;
   }
 }

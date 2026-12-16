@@ -303,6 +303,7 @@ public sealed class PluginRuntimeManager(PluginPathResolver paths, IPluginRuntim
       IsRequired = property.IsRequired,
       IsSensitive = property.IsSensitive,
       IsIgnored = property.IsIgnored,
+      Options = property.Options,
     };
 
   static void TryDelete(string directory)

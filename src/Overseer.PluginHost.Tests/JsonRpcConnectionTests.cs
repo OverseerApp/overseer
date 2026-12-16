@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Overseer.PluginHost.Protocol;
+using Overseer.Server.Integration.Common;
 
 namespace Overseer.PluginHost.Tests;
 
@@ -71,6 +72,24 @@ public class JsonRpcConnectionTests
 
     var ex = await Assert.ThrowsAsync<RpcRemoteException>(() => client.InvokeAsync("boom", null));
     Assert.Equal("nope", ex.Message);
+  }
+
+  [Fact]
+  public async Task OverseerExceptionsRoundTripWithMessageAndProperties()
+  {
+    var (lr, lw, rr, rw) = DuplexPair.Create();
+    await using var client = new JsonRpcConnection(lr, lw);
+    await using var server = new JsonRpcConnection(rr, rw);
+
+    server.RegisterHandler("validate", _ => throw new OverseerException("invalid_request", new { field = "Url" }));
+
+    client.Start();
+    server.Start();
+
+    var ex = await Assert.ThrowsAsync<OverseerException>(() => client.InvokeAsync("validate", null));
+    Assert.Equal("invalid_request", ex.Message);
+    var props = Assert.IsType<JsonElement>(ex.Properties);
+    Assert.Equal("Url", props.GetProperty("field").GetString());
   }
 
   [Fact]

@@ -37,11 +37,11 @@ export function overseerInterceptor(request: HttpRequest<unknown>, next: HttpHan
       if (!(errorResponse.error instanceof Error)) {
         switch (errorResponse.status) {
           case 400:
-            if (errorResponse.error.exceptionType === 'overseer') {
+            if (errorResponse.error?.exceptionType === 'overseer') {
               errorMessage = errorResponse.error.message;
 
-              errorHandler.handle(errorMessage);
-              return throwError(() => new Error(errorResponse.error));
+              errorHandler.handle(errorMessage, true);
+              return throwError(() => ({ key: errorMessage, ...errorResponse.error }));
             }
             break;
           case 401:

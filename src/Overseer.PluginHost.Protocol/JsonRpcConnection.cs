@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Threading.Channels;
+using Overseer.Server.Integration.Common;
 
 namespace Overseer.PluginHost.Protocol;
 
@@ -63,7 +64,12 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
       var response = await tcs.Task;
 
       if (response.Error is not null)
+      {
+        if (response.Error.Code == RpcErrorCodes.OverseerError)
+          throw new OverseerException(response.Error.Message, response.Error.Data);
+
         throw new RpcRemoteException(response.Error.Code, response.Error.Message, response.Error.Data);
+      }
 
       return response.Result ?? default;
     }
@@ -190,11 +196,27 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
     }
     catch (Exception ex)
     {
-      response = new JsonRpcMessage
+      if (FindOverseerException(ex) is { } overseerEx)
       {
-        Id = message.Id,
-        Error = new JsonRpcError { Code = RpcErrorCodes.InternalError, Message = ex.Message },
-      };
+        response = new JsonRpcMessage
+        {
+          Id = message.Id,
+          Error = new JsonRpcError
+          {
+            Code = RpcErrorCodes.OverseerError,
+            Message = overseerEx.Message,
+            Data = overseerEx.Properties is null ? null : JsonSerializer.SerializeToElement(overseerEx.Properties, RpcJson.Options),
+          },
+        };
+      }
+      else
+      {
+        response = new JsonRpcMessage
+        {
+          Id = message.Id,
+          Error = new JsonRpcError { Code = RpcErrorCodes.InternalError, Message = ex.Message },
+        };
+      }
     }
 
     try
@@ -229,6 +251,17 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
 
     _lifetime.Dispose();
     _writeGate.Dispose();
+  }
+
+  static OverseerException? FindOverseerException(Exception ex)
+  {
+    for (Exception? current = ex; current is not null; current = current.InnerException)
+    {
+      if (current is OverseerException overseerEx)
+        return overseerEx;
+    }
+
+    return null;
   }
 }
 

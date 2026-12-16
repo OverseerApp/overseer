@@ -18,7 +18,10 @@ namespace Overseer.PluginHost;
 /// </summary>
 sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
 {
+  const string ClientCertPrefix = "client-cert:";
+
   readonly HashSet<string> _exclusions = [];
+  readonly Dictionary<string, SocketsHttpHandler> _clientCertHandlers = new(StringComparer.OrdinalIgnoreCase);
   readonly Lock _gate = new();
   SocketsHttpHandler? _handler;
 
@@ -26,18 +29,63 @@ sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
   {
     lock (_gate)
     {
-      _handler ??= new SocketsHttpHandler
+      if (name is not null && name.StartsWith(ClientCertPrefix, StringComparison.OrdinalIgnoreCase))
       {
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-        UseCookies = false,
-        SslOptions =
+        var thumbprint = name[ClientCertPrefix.Length..].Replace(" ", string.Empty);
+        if (!string.IsNullOrWhiteSpace(thumbprint))
         {
-          RemoteCertificateValidationCallback = ValidateCertificate,
-        },
-      };
+          if (!_clientCertHandlers.TryGetValue(thumbprint, out var certHandler))
+          {
+            certHandler = CreateHandler(FindClientCertificates(thumbprint));
+            _clientCertHandlers[thumbprint] = certHandler;
+          }
 
+          return new HttpClient(certHandler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
+        }
+      }
+
+      _handler ??= CreateHandler();
       return new HttpClient(_handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
     }
+  }
+
+  SocketsHttpHandler CreateHandler(X509CertificateCollection? clientCertificates = null)
+  {
+    var handler = new SocketsHttpHandler
+    {
+      PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+      UseCookies = false,
+      SslOptions =
+      {
+        RemoteCertificateValidationCallback = ValidateCertificate,
+      },
+    };
+
+    if (clientCertificates is { Count: > 0 })
+      handler.SslOptions.ClientCertificates = clientCertificates;
+
+    return handler;
+  }
+
+  static X509Certificate2Collection? FindClientCertificates(string normalizedThumbprint)
+  {
+    foreach (var location in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+    {
+      try
+      {
+        using var store = new X509Store(StoreName.My, location);
+        store.Open(OpenFlags.ReadOnly);
+        var matches = store.Certificates.Find(X509FindType.FindByThumbprint, normalizedThumbprint, validOnly: false);
+        if (matches.Count > 0)
+          return matches;
+      }
+      catch
+      {
+        // LocalMachine may not exist or be readable on all platforms; fall through.
+      }
+    }
+
+    return null;
   }
 
   internal bool ValidateCertificate(object? sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
@@ -96,6 +144,11 @@ sealed class HostHttpClientFactory(JsonRpcConnection connection) : IDisposable
     {
       _handler?.Dispose();
       _handler = null;
+
+      foreach (var handler in _clientCertHandlers.Values)
+        handler.Dispose();
+
+      _clientCertHandlers.Clear();
     }
   }
 }
