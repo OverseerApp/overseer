@@ -236,14 +236,21 @@ public class PluginManager(
 
       // A machine whose plugin is gone can no longer be monitored, configured or even displayed. Deleted
       // as one batch so the removal queues a single monitoring restart rather than one per machine.
-      if (affectedMachines.Count > 0)
+      //
+      // The provider cache is dropped here, before anything is dispatched, and the deletion below owns the
+      // single restart signal. RestartMonitoringService processes every queued signal without coalescing,
+      // so dispatching from both this step and the deletion would stop and start every remaining printer
+      // twice.
+      var deletingMachines = affectedMachines.Count > 0;
+      await RefreshMonitoringAsync(pluginId, machineTypes, dispatchRestart: !deletingMachines);
+
+      if (deletingMachines)
       {
         await machineManager.DeleteMachines([.. affectedMachines.Select(m => m.Id)]);
         foreach (var machine in affectedMachines)
           Log.Info($"Removed machine {machine.Name} ({machine.MachineType}) with plugin {pluginId}");
       }
 
-      await RefreshMonitoringAsync(pluginId, machineTypes);
       Log.Info($"Successfully uninstalled plugin {pluginId}");
       return true;
     }
@@ -300,12 +307,17 @@ public class PluginManager(
   /// providers are dropped and monitoring restarts, which recreates them from the current plugin (or
   /// leaves the machines idle when the plugin is gone).
   /// </summary>
-  async Task RefreshMonitoringAsync(string pluginId, IReadOnlyCollection<string> previousMachineTypes)
+  /// <param name="dispatchRestart">
+  /// Pass <see langword="false"/> when the caller queues the restart itself, so the same stop/start cycle
+  /// is not queued twice.
+  /// </param>
+  async Task RefreshMonitoringAsync(string pluginId, IReadOnlyCollection<string> previousMachineTypes, bool dispatchRestart = true)
   {
     try
     {
       providerManager.RemoveProviders(previousMachineTypes.Concat(MachineTypesOf(pluginId)));
-      await restartMonitoringChannel.Dispatch();
+      if (dispatchRestart)
+        await restartMonitoringChannel.Dispatch();
     }
     catch (Exception ex)
     {

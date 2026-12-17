@@ -22,7 +22,7 @@ public sealed class PluginManagerTests : IDisposable
   readonly string _root = Path.Combine(Path.GetTempPath(), "overseer-plugin-manager-tests", Guid.NewGuid().ToString("N"));
   readonly FakeSource _source = new();
   readonly RestartMonitoringChannel _restartMonitoring = new();
-  readonly FakeMachineManager _machines = new();
+  readonly FakeMachineManager _machines;
   readonly PluginRuntimeManager _runtimeManager;
   readonly PluginManager _manager;
 
@@ -30,6 +30,7 @@ public sealed class PluginManagerTests : IDisposable
   {
     var paths = new PluginPathResolver(_root, Path.Combine(_root, ".data"));
     _runtimeManager = new PluginRuntimeManager(paths, new FakeRuntimeFactory());
+    _machines = new FakeMachineManager(_restartMonitoring);
     _manager = new PluginManager(_source, _runtimeManager, paths, new MachineProviderManager(_runtimeManager), _machines, _restartMonitoring);
   }
 
@@ -87,6 +88,74 @@ public sealed class PluginManagerTests : IDisposable
     Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
 
     Assert.Equal([2], _machines.GetMachines().Select(m => m.Id));
+  }
+
+  [Fact]
+  public async Task UninstallWithMachinesQueuesExactlyOneMonitoringRestart()
+  {
+    // Deleting the plugin's machines and dropping its providers each want a monitoring restart. The
+    // restart service handles every queued signal without coalescing, so two dispatches would stop and
+    // start every remaining printer twice.
+    _source.Add("overseer.octoprint", "OctoPrint", "1.0.0", Package("overseer.octoprint", "1.0.0"));
+    _source.Add("overseer.moonraker", "Moonraker", "1.0.0", Package("overseer.moonraker", "1.0.0"));
+    Assert.True(await _manager.InstallPlugin("overseer.octoprint"));
+    Assert.True(await _manager.InstallPlugin("overseer.moonraker"));
+    _machines.Add(1, "Prusa", "overseer.octoprint.printer");
+    _machines.Add(2, "Prusa Mini", "overseer.octoprint.printer");
+    _machines.Add(3, "Voron", "overseer.moonraker.printer");
+
+    var drain = DrainRestartSignalsAsync();
+    Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
+
+    Assert.Equal(1, await drain);
+  }
+
+  [Fact]
+  public async Task UninstallWithoutMachinesQueuesExactlyOneMonitoringRestart()
+  {
+    // With no machines to delete, the provider-cache step still owes the single restart.
+    _source.Add("overseer.octoprint", "OctoPrint", "1.0.0", Package("overseer.octoprint", "1.0.0"));
+    Assert.True(await _manager.InstallPlugin("overseer.octoprint"));
+
+    var drain = DrainRestartSignalsAsync();
+    Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
+
+    Assert.Equal(1, await drain);
+  }
+
+  /// <summary>
+  /// Subscribes and counts restart signals until the channel goes quiet, so a duplicate dispatch is
+  /// observed rather than missed. The subscriber must be registered before the action being measured,
+  /// because the channel only broadcasts to subscribers that already exist.
+  /// </summary>
+  Task<int> DrainRestartSignalsAsync()
+  {
+    var subscriber = Guid.NewGuid();
+    // Started synchronously, not inside the task below: ReadAsync registers the subscriber before its
+    // first await, and the channel only broadcasts to subscribers that already exist when it writes.
+    var pending = _restartMonitoring.ReadAsync(subscriber);
+
+    return Task.Run(async () =>
+    {
+      var count = 0;
+      while (true)
+      {
+        // The first signal must arrive; after that, keep draining until a quiet window proves there
+        // is no second one.
+        var timeout = count == 0 ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(250);
+        try
+        {
+          await pending.WaitAsync(timeout);
+        }
+        catch (TimeoutException)
+        {
+          return count;
+        }
+
+        count++;
+        pending = _restartMonitoring.ReadAsync(subscriber);
+      }
+    });
   }
 
   [Fact]
@@ -560,6 +629,9 @@ public sealed class PluginManagerTests : IDisposable
   sealed class FakeMachineManager : IMachineManager
   {
     readonly List<Machine> _machines = [];
+    readonly RestartMonitoringChannel _restartMonitoring;
+
+    public FakeMachineManager(RestartMonitoringChannel restartMonitoring) => _restartMonitoring = restartMonitoring;
 
     public void Add(int id, string name, string machineType) => _machines.Add(new Machine { Id = id, Name = name, MachineType = machineType });
 
@@ -575,7 +647,7 @@ public sealed class PluginManagerTests : IDisposable
       return Task.FromResult(machine);
     }
 
-    public Task<int> DeleteMachines(IReadOnlyCollection<int> machineIds)
+    public async Task<int> DeleteMachines(IReadOnlyCollection<int> machineIds)
     {
       var removed = 0;
       foreach (var id in machineIds)
@@ -588,7 +660,11 @@ public sealed class PluginManagerTests : IDisposable
         }
       }
 
-      return Task.FromResult(removed);
+      // Mirrors the real MachineManager: the whole batch queues one restart, and callers rely on that.
+      if (removed > 0)
+        await _restartMonitoring.Dispatch();
+
+      return removed;
     }
 
     public IDictionary<string, IEnumerable<Overseer.Server.Models.MachineMetadata>> GetMachineMetadata() => throw new NotSupportedException();

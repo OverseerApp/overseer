@@ -52,10 +52,10 @@
               <h5 class="card-title fw-bold mb-0">{{ machineRef?.name }}</h5>
               <div class="d-flex align-items-center gap-2">
                 <span
-                  class="badge rounded-pill border"
+                  class="badge rounded-pill border text-body"
                   [ngClass]="{
-                    'bg-success bg-opacity-10 text-body border-success': operational(),
-                    'bg-warning bg-opacity-10 text-body border-warning': paused() || statusRef?.state === 'Connecting',
+                    'bg-success bg-opacity-10 border-success': operational(),
+                    'bg-warning bg-opacity-10 border-warning': paused() || statusRef?.state === 'Connecting',
                     'bg-secondary bg-opacity-10 border-secondary': isOffline,
                   }"
                 >
