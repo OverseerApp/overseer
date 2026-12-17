@@ -22,7 +22,7 @@ public sealed class PluginManagerTests : IDisposable
   readonly string _root = Path.Combine(Path.GetTempPath(), "overseer-plugin-manager-tests", Guid.NewGuid().ToString("N"));
   readonly FakeSource _source = new();
   readonly RestartMonitoringChannel _restartMonitoring = new();
-  readonly FakeMachineManager _machines = new();
+  readonly FakeMachineManager _machines;
   readonly PluginRuntimeManager _runtimeManager;
   readonly PluginManager _manager;
 
@@ -30,6 +30,7 @@ public sealed class PluginManagerTests : IDisposable
   {
     var paths = new PluginPathResolver(_root, Path.Combine(_root, ".data"));
     _runtimeManager = new PluginRuntimeManager(paths, new FakeRuntimeFactory());
+    _machines = new FakeMachineManager(_restartMonitoring);
     _manager = new PluginManager(_source, _runtimeManager, paths, new MachineProviderManager(_runtimeManager), _machines, _restartMonitoring);
   }
 
@@ -87,6 +88,74 @@ public sealed class PluginManagerTests : IDisposable
     Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
 
     Assert.Equal([2], _machines.GetMachines().Select(m => m.Id));
+  }
+
+  [Fact]
+  public async Task UninstallWithMachinesQueuesExactlyOneMonitoringRestart()
+  {
+    // Deleting the plugin's machines and dropping its providers each want a monitoring restart. The
+    // restart service handles every queued signal without coalescing, so two dispatches would stop and
+    // start every remaining printer twice.
+    _source.Add("overseer.octoprint", "OctoPrint", "1.0.0", Package("overseer.octoprint", "1.0.0"));
+    _source.Add("overseer.moonraker", "Moonraker", "1.0.0", Package("overseer.moonraker", "1.0.0"));
+    Assert.True(await _manager.InstallPlugin("overseer.octoprint"));
+    Assert.True(await _manager.InstallPlugin("overseer.moonraker"));
+    _machines.Add(1, "Prusa", "overseer.octoprint.printer");
+    _machines.Add(2, "Prusa Mini", "overseer.octoprint.printer");
+    _machines.Add(3, "Voron", "overseer.moonraker.printer");
+
+    var drain = DrainRestartSignalsAsync();
+    Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
+
+    Assert.Equal(1, await drain);
+  }
+
+  [Fact]
+  public async Task UninstallWithoutMachinesQueuesExactlyOneMonitoringRestart()
+  {
+    // With no machines to delete, the provider-cache step still owes the single restart.
+    _source.Add("overseer.octoprint", "OctoPrint", "1.0.0", Package("overseer.octoprint", "1.0.0"));
+    Assert.True(await _manager.InstallPlugin("overseer.octoprint"));
+
+    var drain = DrainRestartSignalsAsync();
+    Assert.True(await _manager.UninstallPlugin("overseer.octoprint"));
+
+    Assert.Equal(1, await drain);
+  }
+
+  /// <summary>
+  /// Subscribes and counts restart signals until the channel goes quiet, so a duplicate dispatch is
+  /// observed rather than missed. The subscriber must be registered before the action being measured,
+  /// because the channel only broadcasts to subscribers that already exist.
+  /// </summary>
+  Task<int> DrainRestartSignalsAsync()
+  {
+    var subscriber = Guid.NewGuid();
+    // Started synchronously, not inside the task below: ReadAsync registers the subscriber before its
+    // first await, and the channel only broadcasts to subscribers that already exist when it writes.
+    var pending = _restartMonitoring.ReadAsync(subscriber);
+
+    return Task.Run(async () =>
+    {
+      var count = 0;
+      while (true)
+      {
+        // The first signal must arrive; after that, keep draining until a quiet window proves there
+        // is no second one.
+        var timeout = count == 0 ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(250);
+        try
+        {
+          await pending.WaitAsync(timeout);
+        }
+        catch (TimeoutException)
+        {
+          return count;
+        }
+
+        count++;
+        pending = _restartMonitoring.ReadAsync(subscriber);
+      }
+    });
   }
 
   [Fact]
@@ -151,7 +220,7 @@ public sealed class PluginManagerTests : IDisposable
     update.SetProperty("Url", "***");
     update.SetProperty("NewProperty", "***");
 
-    await manager.UpdateMachine(update);
+    var result = await manager.UpdateMachine(update);
 
     Assert.NotNull(runtime.ConfiguredMachine);
     Assert.Equal(expectedSecret, runtime.ConfiguredMachine.GetProperty<string>("PluginSecret"));
@@ -161,6 +230,99 @@ public sealed class PluginManagerTests : IDisposable
     Assert.NotNull(context.RepositoryInstance.UpdatedMachine);
     Assert.Equal(expectedSecret, context.RepositoryInstance.UpdatedMachine.GetProperty<string>("PluginSecret"));
     Assert.Equal("known-secret", context.RepositoryInstance.UpdatedMachine.GetProperty<string>("Password"));
+    // Returned machine has sensitive/unknown properties masked while persisted machine keeps raw secrets.
+    Assert.All(result.GetProperty<string>("Password")!, c => Assert.Equal('*', c));
+    Assert.All(result.GetProperty<string>("PluginSecret")!, c => Assert.Equal('*', c));
+  }
+
+  [Fact]
+  public async Task DeletingMachineStopsCachedProviderAndDispatchesMonitoringRestart()
+  {
+    var pluginDirectory = Path.Combine(_root, "overseer.octoprint");
+    WriteInstalled("overseer.octoprint", "overseer.octoprint", "1.0.0");
+    var runtime = Assert.IsType<FakeRuntime>(await _runtimeManager.LoadDirectoryAsync(pluginDirectory));
+
+    var stored = new Machine { Id = 1, Name = "Printer", MachineType = "overseer.octoprint.printer" };
+    stored.SetProperty("Password", "secret");
+    using var context = new FakeDataContext(stored);
+    var providerManager = new MachineProviderManager(_runtimeManager);
+    var provider = await providerManager.GetProviderAsync(stored);
+    Assert.NotNull(provider);
+
+    var subscriber = Guid.NewGuid();
+    var restartSignal = _restartMonitoring.ReadAsync(subscriber);
+    var manager = new MachineManager(context, providerManager, _restartMonitoring);
+
+    var deleted = await manager.DeleteMachine(1);
+
+    Assert.NotNull(deleted);
+    Assert.All(deleted.GetProperty<string>("Password")!, c => Assert.Equal('*', c));
+    Assert.True(context.RepositoryInstance.WasDeleted);
+    Assert.True(await restartSignal.WaitAsync(TimeSpan.FromSeconds(5)));
+    Assert.Empty(providerManager.GetProviders());
+    await WaitUntilStopped(runtime.LastProvider!);
+  }
+
+  [Fact]
+  public async Task DeletingSeveralMachinesDispatchesASingleMonitoringRestart()
+  {
+    // Deleting a plugin's machines used to queue one restart per machine, and the restart service
+    // processes every signal without coalescing, so N machines meant N full stop/start cycles.
+    var machines = Enumerable.Range(1, 4).Select(i => new Machine { Id = i, Name = $"Printer {i}", MachineType = "overseer.octoprint.printer" });
+    using var context = new MultiMachineDataContext(machines);
+    var manager = new MachineManager(context, new MachineProviderManager(_runtimeManager), _restartMonitoring);
+
+    var subscriber = Guid.NewGuid();
+    var firstRestart = _restartMonitoring.ReadAsync(subscriber);
+
+    var removed = await manager.DeleteMachines([1, 2, 3, 4]);
+
+    Assert.Equal(4, removed);
+    Assert.Equal(4, context.RepositoryInstance.DeleteCount);
+    Assert.True(await firstRestart.WaitAsync(TimeSpan.FromSeconds(5)));
+
+    // No second signal: the batch must not queue another restart behind the first.
+    Assert.False(await SignalArrivesAsync(subscriber));
+  }
+
+  [Fact]
+  public async Task DeletingNoMachinesDoesNotDispatchARestart()
+  {
+    using var context = new MultiMachineDataContext([new Machine { Id = 1, Name = "Printer", MachineType = "overseer.octoprint.printer" }]);
+    var manager = new MachineManager(context, new MachineProviderManager(_runtimeManager), _restartMonitoring);
+
+    var subscriber = Guid.NewGuid();
+
+    Assert.Equal(0, await manager.DeleteMachines([99]));
+    Assert.False(await SignalArrivesAsync(subscriber));
+  }
+
+  /// <summary>
+  /// True when a restart signal reaches the subscriber within a short grace period.
+  /// </summary>
+  async Task<bool> SignalArrivesAsync(Guid subscriber)
+  {
+    var read = _restartMonitoring.ReadAsync(subscriber);
+    return await Task.WhenAny(read, Task.Delay(TimeSpan.FromMilliseconds(250))) == read;
+  }
+
+  [Fact]
+  public async Task MachineMetadataPreservesPropertyOptions()
+  {
+    var pluginDirectory = Path.Combine(_root, "overseer.octoprint");
+    WriteInstalled("overseer.octoprint", "overseer.octoprint", "1.0.0");
+    await _runtimeManager.LoadDirectoryAsync(pluginDirectory);
+
+    var metadata = _runtimeManager.GetMachineMetadata()["overseer.octoprint.printer"];
+    var urlMeta = Assert.Single(metadata, m => m.PropertyName == "Url");
+    Assert.Equal(["http://a", "http://b"], urlMeta.Options!);
+  }
+
+  static async Task WaitUntilStopped(FakeMachineProvider provider)
+  {
+    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    while (!provider.Disposed)
+      await Task.Delay(20, cts.Token);
   }
 
   [Fact]
@@ -381,6 +543,7 @@ public sealed class PluginManagerTests : IDisposable
     public PluginState State { get; private set; } = PluginState.NotLoaded;
     public string? StatusMessage => null;
     public Machine? ConfiguredMachine { get; private set; }
+    public FakeMachineProvider? LastProvider { get; private set; }
 
     public Task LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -401,14 +564,17 @@ public sealed class PluginManagerTests : IDisposable
         Name = $"{manifest.Id}.printer",
         Properties =
         [
-          new MachinePropertyDescriptor { PropertyName = "Url", IsSensitive = false },
+          new MachinePropertyDescriptor { PropertyName = "Url", IsSensitive = false, Options = ["http://a", "http://b"] },
           new MachinePropertyDescriptor { PropertyName = "Password", IsSensitive = true },
         ],
       },
     ];
 
-    public Task<IMachineProvider> CreateProviderAsync(string machineType, Machine machine, CancellationToken cancellationToken = default) =>
-      throw new NotSupportedException();
+    public Task<IMachineProvider> CreateProviderAsync(string machineType, Machine machine, CancellationToken cancellationToken = default)
+    {
+      LastProvider = new FakeMachineProvider(machineType);
+      return Task.FromResult<IMachineProvider>(LastProvider);
+    }
 
     public Task<IMachineConfigurationProvider?> CreateConfigurationProviderAsync(string machineType, CancellationToken cancellationToken = default) =>
       Task.FromResult<IMachineConfigurationProvider?>(new FakeConfigurationProvider(machineType, machine => ConfiguredMachine = machine));
@@ -435,9 +601,37 @@ public sealed class PluginManagerTests : IDisposable
     public HttpClient CreateClient(string name) => new();
   }
 
+  sealed class FakeMachineProvider(string machineType) : IMachineProvider
+  {
+    public string MachineType => machineType;
+    public bool Stopped { get; private set; }
+    public bool Disposed { get; private set; }
+
+    public ValueTask StartAsync(Machine machine, int intervalMs, IMachineStatusSink sink, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+    public ValueTask StopAsync(CancellationToken cancellationToken = default)
+    {
+      Stopped = true;
+      return ValueTask.CompletedTask;
+    }
+
+    public ValueTask PauseJobAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    public ValueTask ResumeJobAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+    public ValueTask CancelJobAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync()
+    {
+      Disposed = true;
+      return ValueTask.CompletedTask;
+    }
+  }
+
   sealed class FakeMachineManager : IMachineManager
   {
     readonly List<Machine> _machines = [];
+    readonly RestartMonitoringChannel _restartMonitoring;
+
+    public FakeMachineManager(RestartMonitoringChannel restartMonitoring) => _restartMonitoring = restartMonitoring;
 
     public void Add(int id, string name, string machineType) => _machines.Add(new Machine { Id = id, Name = name, MachineType = machineType });
 
@@ -445,12 +639,32 @@ public sealed class PluginManagerTests : IDisposable
 
     public Machine GetMachine(int id) => _machines.Single(m => m.Id == id);
 
-    public Machine? DeleteMachine(int machineId)
+    public Task<Machine?> DeleteMachine(int machineId)
     {
       var machine = _machines.SingleOrDefault(m => m.Id == machineId);
       if (machine is not null)
         _machines.Remove(machine);
-      return machine;
+      return Task.FromResult(machine);
+    }
+
+    public async Task<int> DeleteMachines(IReadOnlyCollection<int> machineIds)
+    {
+      var removed = 0;
+      foreach (var id in machineIds)
+      {
+        var machine = _machines.SingleOrDefault(m => m.Id == id);
+        if (machine is not null)
+        {
+          _machines.Remove(machine);
+          removed++;
+        }
+      }
+
+      // Mirrors the real MachineManager: the whole batch queues one restart, and callers rely on that.
+      if (removed > 0)
+        await _restartMonitoring.Dispatch();
+
+      return removed;
     }
 
     public IDictionary<string, IEnumerable<Overseer.Server.Models.MachineMetadata>> GetMachineMetadata() => throw new NotSupportedException();
@@ -484,12 +698,13 @@ public sealed class PluginManagerTests : IDisposable
   sealed class FakeMachineRepository(Machine machine) : IRepository<Machine>
   {
     public Machine? UpdatedMachine { get; private set; }
+    public bool WasDeleted { get; private set; }
 
-    public IReadOnlyList<Machine> GetAll() => [machine];
+    public IReadOnlyList<Machine> GetAll() => WasDeleted ? [] : [machine];
 
     public IReadOnlyList<Machine> Filter(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
 
-    public Machine GetById(int id) => id == machine.Id ? machine : throw new KeyNotFoundException();
+    public Machine GetById(int id) => !WasDeleted && id == machine.Id ? machine : null!;
 
     public Machine Get(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
 
@@ -499,7 +714,11 @@ public sealed class PluginManagerTests : IDisposable
 
     public void Update(IEnumerable<Machine> entities) => throw new NotSupportedException();
 
-    public void Delete(int id) => throw new NotSupportedException();
+    public void Delete(int id)
+    {
+      if (id == machine.Id)
+        WasDeleted = true;
+    }
 
     public void Delete(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
 
@@ -510,6 +729,66 @@ public sealed class PluginManagerTests : IDisposable
     public int Count() => throw new NotSupportedException();
 
     public int Count(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+  }
+
+  /// <summary>
+  /// Repository holding several machines so a batch delete can be observed, including how many times a
+  /// delete was issued.
+  /// </summary>
+  sealed class MultiMachineRepository(IEnumerable<Machine> machines) : IRepository<Machine>
+  {
+    readonly List<Machine> _machines = [.. machines];
+
+    public int DeleteCount { get; private set; }
+
+    public IReadOnlyList<Machine> GetAll() => [.. _machines];
+
+    public IReadOnlyList<Machine> Filter(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public Machine GetById(int id) => _machines.SingleOrDefault(m => m.Id == id)!;
+
+    public Machine Get(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public void Create(Machine entity) => throw new NotSupportedException();
+
+    public void Update(Machine entity) => throw new NotSupportedException();
+
+    public void Update(IEnumerable<Machine> entities) => throw new NotSupportedException();
+
+    public void Delete(int id)
+    {
+      var machine = _machines.SingleOrDefault(m => m.Id == id);
+      if (machine is null)
+        return;
+
+      _machines.Remove(machine);
+      DeleteCount++;
+    }
+
+    public void Delete(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public void DeleteAll() => throw new NotSupportedException();
+
+    public bool Exist(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+
+    public int Count() => _machines.Count;
+
+    public int Count(Expression<Func<Machine, bool>> predicate) => throw new NotSupportedException();
+  }
+
+  sealed class MultiMachineDataContext(IEnumerable<Machine> machines) : IDataContext
+  {
+    public MultiMachineRepository RepositoryInstance { get; } = new(machines);
+
+    public IRepository<T> Repository<T>()
+      where T : class =>
+      typeof(T) == typeof(Machine)
+        ? (IRepository<T>)(object)RepositoryInstance
+        : throw new NotSupportedException();
+
+    public IValueStore ValueStore() => throw new NotSupportedException();
+
+    public void Dispose() { }
   }
 
   sealed class FakeHostEnvironment(string environmentName) : IHostEnvironment

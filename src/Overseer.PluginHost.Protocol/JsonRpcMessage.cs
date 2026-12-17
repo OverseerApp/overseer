@@ -80,7 +80,6 @@ public static class RpcMethods
   public const string Ready = "ready";
   public const string StatusUpdated = "statusUpdated";
   public const string Log = "log";
-  public const string ProviderFaulted = "providerFaulted";
   public const string Heartbeat = "heartbeat";
   public const string GetSettings = "getSettings";
   public const string SetSettings = "setSettings";
@@ -94,6 +93,7 @@ public static class RpcErrorCodes
   public const int MethodNotFound = -32601;
   public const int InvalidParams = -32602;
   public const int PluginFaulted = -32000;
+  public const int OverseerError = -32001;
 }
 
 /// <summary>

@@ -1,5 +1,6 @@
 using Overseer.Server.Integration;
 using Overseer.Server.Integration.Automation;
+using Overseer.Server.Integration.Common;
 using Overseer.Server.Integration.Machines;
 
 namespace TestPlugin;
@@ -133,6 +134,9 @@ public sealed class TestPlugin : IOverseerPlugin
 
     public async Task<Machine> ConfigureAsync(Machine machine, CancellationToken cancellationToken = default)
     {
+      if (machine.Name == "invalid-config")
+        throw new OverseerException("invalid_request", new { field = "Url" });
+
       if (machine.Name == "request-url")
       {
         using var client = context.CreateHttpClient();

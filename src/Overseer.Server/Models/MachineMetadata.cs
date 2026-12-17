@@ -17,4 +17,6 @@ public class MachineMetadata
   public bool IsSensitive { get; set; }
 
   public bool IsIgnored { get; set; }
+
+  public string[]? Options { get; set; }
 }

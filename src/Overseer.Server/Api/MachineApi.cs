@@ -23,7 +23,7 @@ namespace Overseer.Server.Api
         .RequireAuthorization(AccessLevel.Administrator.ToString());
 
       group
-        .MapDelete("/{id}", (int id, IMachineManager machines) => Results.Ok(machines.DeleteMachine(id)))
+        .MapDelete("/{id}", async (int id, IMachineManager machines) => Results.Ok(await machines.DeleteMachine(id)))
         .RequireAuthorization(AccessLevel.Administrator.ToString());
 
       group

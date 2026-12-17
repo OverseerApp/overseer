@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Overseer.PluginHost.Protocol;
+using Overseer.Server.Integration.Common;
 
 namespace Overseer.PluginHost.Tests;
 
@@ -71,6 +72,70 @@ public class JsonRpcConnectionTests
 
     var ex = await Assert.ThrowsAsync<RpcRemoteException>(() => client.InvokeAsync("boom", null));
     Assert.Equal("nope", ex.Message);
+  }
+
+  [Fact]
+  public async Task OverseerExceptionsRoundTripWithMessageAndProperties()
+  {
+    var (lr, lw, rr, rw) = DuplexPair.Create();
+    await using var client = new JsonRpcConnection(lr, lw);
+    await using var server = new JsonRpcConnection(rr, rw);
+
+    server.RegisterHandler("validate", _ => throw new OverseerException("invalid_request", new { field = "Url" }));
+
+    client.Start();
+    server.Start();
+
+    var ex = await Assert.ThrowsAsync<OverseerException>(() => client.InvokeAsync("validate", null));
+    Assert.Equal("invalid_request", ex.Message);
+    var props = Assert.IsType<JsonElement>(ex.Properties);
+    Assert.Equal("Url", props.GetProperty("field").GetString());
+  }
+
+  [Fact]
+  public async Task OverseerExceptionsStillReturnWhenPropertiesCannotBeSerialized()
+  {
+    // Properties are serialized inside the handler's catch block. Throwing there used to escape before
+    // any response was written, and because handlers run as unobserved tasks the caller waited forever on
+    // a connection that was still open. An unset JsonElement and a cyclic graph both fail to serialize.
+    var (lr, lw, rr, rw) = DuplexPair.Create();
+    await using var client = new JsonRpcConnection(lr, lw);
+    await using var server = new JsonRpcConnection(rr, rw);
+
+    server.RegisterHandler("unserializable", _ => throw new OverseerException("invalid_config", default(JsonElement)));
+    server.RegisterHandler("cyclic", _ => throw new OverseerException("invalid_config", new CyclicNode { Name = "a" }.WithSelf()));
+
+    client.Start();
+    server.Start();
+
+    var first = await Assert.ThrowsAsync<OverseerException>(
+      () => client.InvokeAsync("unserializable", null).WaitAsync(TimeSpan.FromSeconds(5)));
+    Assert.Equal("invalid_config", first.Message);
+    Assert.Null(first.Properties);
+
+    var second = await Assert.ThrowsAsync<OverseerException>(
+      () => client.InvokeAsync("cyclic", null).WaitAsync(TimeSpan.FromSeconds(5)));
+    Assert.Equal("invalid_config", second.Message);
+
+    // The connection must survive a failed metadata serialization.
+    server.RegisterHandler("add", message =>
+    {
+      var request = message.Params!.Value.Deserialize<AddRequest>(RpcJson.Options)!;
+      return Task.FromResult<object?>(request.A + request.B);
+    });
+    Assert.Equal(7, (await client.InvokeAsync("add", new AddRequest(3, 4))).GetInt32());
+  }
+
+  sealed class CyclicNode
+  {
+    public string? Name { get; set; }
+    public CyclicNode? Self { get; set; }
+
+    public CyclicNode WithSelf()
+    {
+      Self = this;
+      return this;
+    }
   }
 
   [Fact]

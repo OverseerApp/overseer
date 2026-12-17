@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Threading.Channels;
+using Overseer.Server.Integration.Common;
 
 namespace Overseer.PluginHost.Protocol;
 
@@ -63,7 +64,12 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
       var response = await tcs.Task;
 
       if (response.Error is not null)
+      {
+        if (response.Error.Code == RpcErrorCodes.OverseerError)
+          throw new OverseerException(response.Error.Message, response.Error.Data);
+
         throw new RpcRemoteException(response.Error.Code, response.Error.Message, response.Error.Data);
+      }
 
       return response.Result ?? default;
     }
@@ -190,11 +196,27 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
     }
     catch (Exception ex)
     {
-      response = new JsonRpcMessage
+      if (FindOverseerException(ex) is { } overseerEx)
       {
-        Id = message.Id,
-        Error = new JsonRpcError { Code = RpcErrorCodes.InternalError, Message = ex.Message },
-      };
+        response = new JsonRpcMessage
+        {
+          Id = message.Id,
+          Error = new JsonRpcError
+          {
+            Code = RpcErrorCodes.OverseerError,
+            Message = overseerEx.Message,
+            Data = SerializeErrorData(overseerEx),
+          },
+        };
+      }
+      else
+      {
+        response = new JsonRpcMessage
+        {
+          Id = message.Id,
+          Error = new JsonRpcError { Code = RpcErrorCodes.InternalError, Message = ex.Message },
+        };
+      }
     }
 
     try
@@ -204,6 +226,34 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
     catch
     {
       // The transport is gone; the reader loop will report it.
+    }
+  }
+
+  /// <summary>
+  /// Serializes the structured properties carried by an <see cref="OverseerException"/>, or
+  /// <see langword="null"/> when they cannot be serialized.
+  /// </summary>
+  /// <remarks>
+  /// This runs inside the handler's catch block, so a throw here would escape before any response was
+  /// written: request handlers run as unobserved tasks, so the caller's call would wait forever on a
+  /// connection that is still open. Properties are supplementary, so dropping them is always better than
+  /// swallowing the error itself.
+  /// </remarks>
+  static JsonElement? SerializeErrorData(OverseerException overseerEx)
+  {
+    if (overseerEx.Properties is null)
+      return null;
+
+    try
+    {
+      return JsonSerializer.SerializeToElement(overseerEx.Properties, RpcJson.Options);
+    }
+    catch
+    {
+      // Cyclic object graphs throw JsonException and an unset JsonElement throws InvalidOperationException;
+      // neither is worth enumerating, because anything that fails to serialize must not be allowed to
+      // propagate from here. Return the Overseer error with no data rather than no error at all.
+      return null;
     }
   }
 
@@ -229,6 +279,17 @@ public sealed class JsonRpcConnection(Stream input, Stream output, Action<string
 
     _lifetime.Dispose();
     _writeGate.Dispose();
+  }
+
+  static OverseerException? FindOverseerException(Exception ex)
+  {
+    for (Exception? current = ex; current is not null; current = current.InnerException)
+    {
+      if (current is OverseerException overseerEx)
+        return overseerEx;
+    }
+
+    return null;
   }
 }
 

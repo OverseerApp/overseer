@@ -36,7 +36,7 @@
   z-index: 1050; /* Above Bootstrap modals/navbars */
   border: none !important;
   border-radius: 0 !important;
-  background: #000;
+  background: var(--bs-body-bg);
 
   .display {
     position: absolute !important;
@@ -66,9 +66,10 @@
     opacity: 0.8;
 
     .card-body {
-      background: rgba(33, 37, 41, 0.5);
+      /* Translucent version of the themed surface so it reads correctly in both modes */
+      background: rgba(var(--bs-body-bg-rgb), 0.6);
       backdrop-filter: blur(10px);
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      border: 1px solid var(--bs-border-color-translucent);
       border-radius: 12px;
       padding: 1.5rem;
       box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);

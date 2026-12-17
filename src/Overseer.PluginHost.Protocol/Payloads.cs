@@ -43,8 +43,6 @@ public sealed record StatusUpdatedNotification(string ProviderId, MachineStatus 
 
 public sealed record LogNotification(string Level, string Message, string? Exception);
 
-public sealed record ProviderFaultedNotification(string ProviderId, string Message);
-
 public sealed record HeartbeatNotification(string PluginId);
 
 public sealed record ReadyNotification(string PluginId, string Nonce);

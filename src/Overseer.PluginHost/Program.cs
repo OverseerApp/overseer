@@ -87,7 +87,7 @@ public static class Program
 
     await shutdown.Task.WaitAsync(lifetime.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-    await SafeStopAsync(plugin);
+    await SafeStopAsync(plugin, providers, analyzers);
     return 0;
   }
 
@@ -131,9 +131,19 @@ public static class Program
       var configProvider = plugin.CreateConfigurationProvider(request.MachineType)
         ?? throw new InvalidOperationException($"No configuration provider for machine type '{request.MachineType}'.");
 
-      var machine = Deserialize<Machine>(request.Machine);
-      var configured = await configProvider.ConfigureAsync(machine, connection.ConnectionToken);
-      return new ConfigureMachineResponse(JsonSerializer.SerializeToElement(configured, RpcJson.Options));
+      try
+      {
+        var machine = Deserialize<Machine>(request.Machine);
+        var configured = await configProvider.ConfigureAsync(machine, connection.ConnectionToken);
+        return new ConfigureMachineResponse(JsonSerializer.SerializeToElement(configured, RpcJson.Options));
+      }
+      finally
+      {
+        if (configProvider is IAsyncDisposable asyncDisposable)
+          await asyncDisposable.DisposeAsync();
+        else if (configProvider is IDisposable disposable)
+          disposable.Dispose();
+      }
     });
 
     connection.RegisterHandler(RpcMethods.StartProvider, async message =>
@@ -242,8 +252,38 @@ public static class Program
 
   static T Deserialize<T>(JsonElement element) => element.Deserialize<T>(RpcJson.Options)!;
 
-  static async Task SafeStopAsync(IOverseerPlugin plugin)
+  static async Task SafeStopAsync(IOverseerPlugin plugin, ProviderRegistry providers, AnalyzerRegistry analyzers)
   {
+    foreach (var provider in providers.DrainAll())
+    {
+      try
+      {
+        await provider.StopAsync();
+      }
+      catch { }
+
+      try
+      {
+        await provider.DisposeAsync();
+      }
+      catch { }
+    }
+
+    foreach (var analyzer in analyzers.DrainAll())
+    {
+      try
+      {
+        await analyzer.StopAsync();
+      }
+      catch { }
+
+      try
+      {
+        await analyzer.DisposeAsync();
+      }
+      catch { }
+    }
+
     try
     {
       await plugin.StopAsync();
@@ -351,6 +391,16 @@ public static class Program
           ? provider
           : throw new InvalidOperationException($"No provider with id '{id}'.");
     }
+
+    public IReadOnlyList<IMachineProvider> DrainAll()
+    {
+      lock (_gate)
+      {
+        var items = _providers.Values.ToArray();
+        _providers.Clear();
+        return items;
+      }
+    }
   }
 
   sealed class AnalyzerRegistry
@@ -376,6 +426,16 @@ public static class Program
         return _analyzers.TryGetValue(id, out var analyzer)
           ? analyzer
           : throw new InvalidOperationException($"No analyzer with id '{id}'.");
+    }
+
+    public IReadOnlyList<IFailureDetectionAnalyzer> DrainAll()
+    {
+      lock (_gate)
+      {
+        var items = _analyzers.Values.ToArray();
+        _analyzers.Clear();
+        return items;
+      }
     }
   }
 }
