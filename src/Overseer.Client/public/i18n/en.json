@@ -252,7 +252,8 @@
     "unauthorized": "You are not authorized to perform this action",
     "admin_required": "Administrator Access Required",
     "machine_not_found": "The machine could not be found",
-    "machine_provider_unavailable": "The plugin for this machine is not running, so the command could not be sent"
+    "machine_provider_unavailable": "The plugin for this machine is not running, so the command could not be sent",
+    "invalid_request": "The machine configuration is invalid"
   },
   "pages": {
     "login": {

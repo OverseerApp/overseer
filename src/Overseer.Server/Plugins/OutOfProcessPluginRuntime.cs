@@ -330,16 +330,6 @@ public sealed class OutOfProcessPluginRuntime(
       case RpcMethods.Log:
         HandleLog(message);
         break;
-
-      case RpcMethods.ProviderFaulted:
-        if (message.Params?.Deserialize<ProviderFaultedNotification>(RpcJson.Options) is { } faulted)
-        {
-          Log.Error($"Plugin {Manifest?.Id} reported a provider fault: {faulted.Message}");
-          if (_providers.TryGetValue(faulted.ProviderId, out var provider))
-            _providers.TryRemove(faulted.ProviderId, out _);
-        }
-
-        break;
     }
   }
 

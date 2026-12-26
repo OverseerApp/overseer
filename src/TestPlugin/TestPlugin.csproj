@@ -7,6 +7,6 @@
     <!-- Deliberately not referenced by the test assembly: it is loaded from disk as a real plugin. -->
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Overseer.Server.Integration" Version="2.0.0" />
+    <PackageReference Include="Overseer.Server.Integration" Version="2.0.2" />
   </ItemGroup>
 </Project>

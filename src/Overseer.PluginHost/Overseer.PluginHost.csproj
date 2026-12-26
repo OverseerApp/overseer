@@ -10,7 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Overseer.PluginHost.Protocol\Overseer.PluginHost.Protocol.csproj" />
-    <PackageReference Include="Overseer.Server.Integration" Version="2.0.0" />
+    <PackageReference Include="Overseer.Server.Integration" Version="2.0.2" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Overseer.PluginHost.Tests" />

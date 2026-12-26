@@ -119,7 +119,7 @@ sealed class RemoteMachineProvider(
     {
       await connection().InvokeAsync(RpcMethods.StopProvider, new StopProviderRequest(providerId), cancellationToken);
     }
-    catch (Exception ex) when (ex is IOException or ObjectDisposedException or PluginLoadException or RpcRemoteException or OperationCanceledException)
+    catch (Exception ex) when (ex is IOException or ObjectDisposedException or PluginLoadException or RpcRemoteException or OverseerException or OperationCanceledException)
     {
       // The process is gone or restarting; there is nothing left to stop.
     }
@@ -311,7 +311,7 @@ sealed class RemoteFailureDetectionAnalyzer(
     {
       await connection().InvokeAsync(RpcMethods.StopAnalysis, new StopAnalysisRequest(analyzerId), cancellationToken);
     }
-    catch (Exception ex) when (ex is IOException or ObjectDisposedException or PluginLoadException or RpcRemoteException or OperationCanceledException)
+    catch (Exception ex) when (ex is IOException or ObjectDisposedException or PluginLoadException or RpcRemoteException or OverseerException or OperationCanceledException)
     {
       // The process is gone or restarting; nothing to stop.
     }

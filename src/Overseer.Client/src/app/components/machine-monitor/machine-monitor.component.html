@@ -5,7 +5,7 @@
 @if (machineRef) {
   <div
     #machineMonitor
-    class="card bg-dark text-light border-secondary overflow-hidden shadow-sm position-relative"
+    class="card text-body border-secondary overflow-hidden shadow-sm position-relative"
     [ngClass]="{ 'machine-monitor--fullScreen': fullScreen() }"
   >
     <div
@@ -32,7 +32,7 @@
 
         @if (isOffline) {
           <div
-            class="position-absolute top-0 start-0 w-100 h-100 bg-dark bg-opacity-75 d-flex flex-column align-items-center justify-content-center z-2"
+            class="position-absolute top-0 start-0 w-100 h-100 bg-body-secondary bg-opacity-75 d-flex flex-column align-items-center justify-content-center z-2"
           >
             @if (machineRef?.disabled) {
               <i class="bi bi-lightbulb-off fs-1 text-secondary mb-2"></i>
@@ -52,10 +52,10 @@
               <h5 class="card-title fw-bold mb-0">{{ machineRef?.name }}</h5>
               <div class="d-flex align-items-center gap-2">
                 <span
-                  class="badge rounded-pill border"
+                  class="badge rounded-pill border text-body"
                   [ngClass]="{
-                    'bg-success bg-opacity-10 text-white border-success': operational(),
-                    'bg-warning bg-opacity-10 text-white border-warning': paused() || statusRef?.state === 'Connecting',
+                    'bg-success bg-opacity-10 border-success': operational(),
+                    'bg-warning bg-opacity-10 border-warning': paused() || statusRef?.state === 'Connecting',
                     'bg-secondary bg-opacity-10 border-secondary': isOffline,
                   }"
                 >
@@ -101,11 +101,11 @@
             <div class="mb-4">
               <div class="d-flex justify-content-between text-secondary small mb-1 fw-bold">
                 <span
-                  >{{ 'elapsed' | i18next }}: <span class="text-light font-monospace">{{ statusRef?.elapsedJobTime | duration }}</span></span
+                  >{{ 'elapsed' | i18next }}: <span class="text-body font-monospace">{{ statusRef?.elapsedJobTime | duration }}</span></span
                 >
                 <span
                   >{{ 'remaining' | i18next }}:
-                  <span class="text-light font-monospace">{{ statusRef?.estimatedTimeRemaining | duration }}</span></span
+                  <span class="text-body font-monospace">{{ statusRef?.estimatedTimeRemaining | duration }}</span></span
                 >
               </div>
               <ngb-progressbar
@@ -165,7 +165,7 @@
             @for (heater of heaters(); track heater.index) {
               @let temperature = statusRef?.temperatures?.[heater.index];
               <div
-                class="p-2 rounded border border-secondary bg-dark bg-opacity-50 d-flex flex-column flex-fill"
+                class="p-2 rounded border border-secondary bg-body-secondary bg-opacity-50 d-flex flex-column flex-fill"
                 style="min-width: 110px; max-width: 160px"
               >
                 <div class="d-flex align-items-center gap-2 mb-2 text-secondary small text-uppercase fw-bold">
@@ -195,7 +195,7 @@
                     <span
                       class="fw-bold font-monospace"
                       [class.text-danger]="(temperature?.actual ?? 0) > 60"
-                      [class.text-light]="(temperature?.actual ?? 0) <= 60"
+                      [class.text-body]="(temperature?.actual ?? 0) <= 60"
                     >
                       {{ temperature ? (temperature.actual | number: '1.0-0') : '--' }}°C
                     </span>

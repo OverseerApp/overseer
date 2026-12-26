@@ -28,7 +28,7 @@ namespace Overseer.Server.Api
       group
         .MapPost(
           "/certificate",
-          (CertificateDetails certificate, IConfigurationManager configuration) => Results.Ok(configuration.AddCertificateExclusion(certificate))
+          async (CertificateDetails certificate, IConfigurationManager configuration) => Results.Ok(await configuration.AddCertificateExclusion(certificate))
         )
         .RequireAuthorization(AccessLevel.Administrator.ToString());
 

@@ -102,12 +102,10 @@ public static class Extensions
     services.AddSingleton<IMonitoringService, MonitoringService>();
     services.AddSingleton<IMachineStatusChannel, MachineStatusChannel>();
     services.AddSingleton<IRestartMonitoringChannel, RestartMonitoringChannel>();
-    services.AddSingleton<ICertificateExceptionChannel, CertificateExceptionChannel>();
     services.AddSingleton<INotificationChannel, NotificationChannel>();
     services.AddSingleton<IJobFailureChannel, JobFailureChannel>();
 
     services.AddHostedService<MachineStatusUpdateService>();
-    services.AddHostedService<CertificateExceptionService>();
     services.AddHostedService<RestartMonitoringService>();
     services.AddHostedService<MachineJobService>();
     services.AddHostedService<NotificationService>();
@@ -131,7 +129,7 @@ public static class Extensions
         if (exception != null)
         {
           Log.Error("Server Error", exception);
-          if (exception.InnerException != null)
+          if (exception is not OverseerException && exception.InnerException != null)
           {
             exception = exception.InnerException;
           }
