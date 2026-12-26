@@ -60,6 +60,7 @@ public class MachineJobService(IDataContext dataContext, IMachineStatusChannel m
             MachineId = status.MachineId,
             StartTime = DateTimeOffset.UtcNow.AddMilliseconds(-status.ElapsedJobTime).ToUnixTimeMilliseconds(),
             LastUpdate = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            State = status.State,
             LastStatus = status,
             LastNotificationType = JobNotificationType.JobStarted,
           };
